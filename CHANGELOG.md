@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Release tags use the format `v<version>` (for example `v1.36.0.1`), and the matching `## [<version>]` section in this file is published as the GitHub Release body.
 Historical releases published before this file was introduced are summarized as a baseline entry instead of being reconstructed commit-by-commit.
 
+## [1.36.5.3] - 2026-12-04
+
+### Security
+
+- Bumped the development dependency `addressable` from 2.9.1 to 2.10.0 in `kubernetes/Gemfile.lock` to clear 14 Dependabot security alerts (6 medium, 8 low; every advisory range ends at 2.9.2). `addressable` is only reachable through the test-only `webmock` dependency, so the gem's runtime path is unaffected.
+- Bumped the transitive dependency `public_suffix` from 7.0.5 to 7.1.0 as a consequence of the `addressable` resolution.
+
+### Changed
+
+- Updated release metadata for client version `1.36.5.3`.
+
 ## [1.36.5.2] - 2026-10-17
 
 ### Added
