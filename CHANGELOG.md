@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Release tags use the format `v<version>` (for example `v1.36.0.1`), and the matching `## [<version>]` section in this file is published as the GitHub Release body.
 Historical releases published before this file was introduced are summarized as a baseline entry instead of being reconstructed commit-by-commit.
 
+## [1.36.7.1] - 2026-12-04
+
+### Changed
+
+- Verified Kubernetes v1.36.7 compatibility; the upstream OpenAPI spec is byte-identical across v1.36.5, v1.36.6, and v1.36.7 (`api/openapi-spec` shows zero changed files between v1.36.5 and v1.36.7), so the generated client is unchanged.
+- Updated the nightly E2E workflow to install `kubectl` v1.36.7.
+- Updated release metadata for client version `1.36.7.1`.
+- The Kind-backed E2E node image pin stays at v1.36.4 until `kindest/node:v1.36.7` is published by a kind release.
+
 ## [1.36.5.3] - 2026-12-04
 
 ### Security
