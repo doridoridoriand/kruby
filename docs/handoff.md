@@ -2,18 +2,18 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-10-17 09:26:33 UTC
+生成時刻: 2026-12-04 08:37:13 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
 
-- `release/1.36.5.2` 上の staged changes を引き継ぐための handoff スナップショットです。
+- `release/1.36.5.3` 上の staged changes を引き継ぐための handoff スナップショットです。
 - issue / ticket / spec などの意図は自動取得できないため、必要ならこのファイルに追記してください。
 
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `35e8c2865ad4a36d2eccc72beaa9065a7c4d9e79` (`feat: support Ruby 4.0 (#154)`)
+- 基点の `HEAD`: `df083ea083390d8c146842e98e0eb86ff39e0d8f` (`chore(deps-dev): bump addressable from 2.9.1 to 2.10.0 in /kubernetes (#157)`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
@@ -26,16 +26,16 @@
 
 ## 4. Branch / Commit
 
-- Branch: `release/1.36.5.2`
-- Base HEAD: `35e8c2865ad4a36d2eccc72beaa9065a7c4d9e79`
+- Branch: `release/1.36.5.3`
+- Base HEAD: `df083ea083390d8c146842e98e0eb86ff39e0d8f`
 - Recent commits:
 
 ```text
+df083ea chore(deps-dev): bump addressable from 2.9.1 to 2.10.0 in /kubernetes (#157)
+df853f9 chore(deps-dev): bump addressable from 2.9.0 to 2.9.1 in /kubernetes (#156)
+4c3183c release: prepare 1.36.5.2 (#155)
 35e8c28 feat: support Ruby 4.0 (#154)
 598d027 release: prepare 1.36.5.1 for Kubernetes v1.36.5 (#153)
-8c7eadf Release kruby 1.36.4.1 (#152)
-78c53f3 test(e2e): update pinned Kubernetes patch versions (#151)
-5ed2f6e Release kruby 1.36.2.1 (#150)
 ```
 
 ## 5. Commands Run
