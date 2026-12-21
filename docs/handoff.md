@@ -2,7 +2,7 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-12-21 13:34:42 UTC
+生成時刻: 2026-12-21 14:12:50 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
@@ -13,26 +13,33 @@
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `69f0d495798e478e113650e6a6d233e61f9df92b` (`feat: support kubeconfig exec credential plugins (#160)`)
+- 基点の `HEAD`: `a41d34d6ac2f90292aa4330afb42e51f361c2e41` (`test: use POSIX shell quoting in exec credential plugin fixtures`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
 
-- `kubernetes/spec/auth_spec.rb`: staged modification.
+- `kubernetes/lib/kubernetes/api_client.rb`: staged modification.
+- `kubernetes/lib/kubernetes/config/exec_credential.rb`: staged modification.
+- `kubernetes/lib/kubernetes/config/incluster_config.rb`: staged modification.
+- `kubernetes/lib/kubernetes/config/kube_config.rb`: staged modification.
+- `kubernetes/lib/kubernetes/configuration.rb`: staged modification.
 - `kubernetes/spec/config/exec_credential_spec.rb`: staged modification.
+- `kubernetes/spec/config/incluster_config_spec.rb`: staged modification.
+- `kubernetes/spec/config/kube_config_spec.rb`: staged modification.
+- `kubernetes/spec/configuration_spec.rb`: staged modification.
 
 ## 4. Branch / Commit
 
 - Branch: `feature/exec-credential-plugin`
-- Base HEAD: `69f0d495798e478e113650e6a6d233e61f9df92b`
+- Base HEAD: `a41d34d6ac2f90292aa4330afb42e51f361c2e41`
 - Recent commits:
 
 ```text
+a41d34d test: use POSIX shell quoting in exec credential plugin fixtures
 69f0d49 feat: support kubeconfig exec credential plugins (#160)
 cca10b9 release: prepare 1.36.7.1 (#159)
 9b2210b release: prepare 1.36.5.3 (#158)
 df083ea chore(deps-dev): bump addressable from 2.9.1 to 2.10.0 in /kubernetes (#157)
-df853f9 chore(deps-dev): bump addressable from 2.9.0 to 2.9.1 in /kubernetes (#156)
 ```
 
 ## 5. Commands Run
@@ -41,9 +48,16 @@ df853f9 chore(deps-dev): bump addressable from 2.9.0 to 2.9.1 in /kubernetes (#1
 - `git diff --cached --stat --no-renames -- . ':(exclude)docs/handoff.md'`: staged diff size summary.
 
 ```text
- kubernetes/spec/auth_spec.rb                   |  2 +-
- kubernetes/spec/config/exec_credential_spec.rb | 27 +++++++++++---------------
- 2 files changed, 12 insertions(+), 17 deletions(-)
+ kubernetes/lib/kubernetes/api_client.rb            |  15 +++
+ .../lib/kubernetes/config/exec_credential.rb       | 101 ++++++++++-----
+ .../lib/kubernetes/config/incluster_config.rb      |  34 +++--
+ kubernetes/lib/kubernetes/config/kube_config.rb    |  52 ++++++--
+ kubernetes/lib/kubernetes/configuration.rb         |  16 ++-
+ kubernetes/spec/config/exec_credential_spec.rb     | 143 ++++++++++++++++++++-
+ kubernetes/spec/config/incluster_config_spec.rb    |  27 +++-
+ kubernetes/spec/config/kube_config_spec.rb         |  67 ++++++++++
+ kubernetes/spec/configuration_spec.rb              |  38 ++++++
+ 9 files changed, 427 insertions(+), 66 deletions(-)
 ```
 
 ## 6. Verification

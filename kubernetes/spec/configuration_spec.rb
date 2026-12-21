@@ -238,6 +238,44 @@ RSpec.describe Kubernetes::Configuration do
     end
   end
 
+  describe "#install_bearer_header!" do
+    it "installs the header value on both auth key styles" do
+      config.install_bearer_header!("Bearer token1")
+
+      expect(config.api_key["authorization"]).to eq("Bearer token1")
+      expect(config.api_key["BearerToken"]).to eq("Bearer token1")
+    end
+
+    it "clears a stale BearerToken prefix so the header value is not doubled" do
+      config.api_key_prefix["BearerToken"] = "Bearer"
+      config.install_bearer_header!("Bearer token1")
+
+      expect(config.auth_settings["BearerToken"][:value]).to eq("Bearer token1")
+    end
+  end
+
+  describe "#auth_settings" do
+    it "prefers the canonical BearerToken key, applying any configured prefix" do
+      config.api_key["BearerToken"] = "abc123"
+      config.api_key_prefix["BearerToken"] = "Bearer"
+
+      expect(config.auth_settings["BearerToken"][:value]).to eq("Bearer abc123")
+    end
+
+    it "falls back to the kubeconfig-style authorization key" do
+      config.api_key["authorization"] = "Bearer legacy-token"
+
+      expect(config.auth_settings["BearerToken"][:value]).to eq("Bearer legacy-token")
+    end
+
+    it "ignores an orphan prefix when no BearerToken value is set" do
+      config.api_key_prefix["BearerToken"] = "Bearer"
+      config.api_key["authorization"] = "Bearer legacy-token"
+
+      expect(config.auth_settings["BearerToken"][:value]).to eq("Bearer legacy-token")
+    end
+  end
+
   describe "#basic_auth_token" do
     it "returns Basic auth token" do
       config.username = "admin"

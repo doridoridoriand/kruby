@@ -101,6 +101,11 @@ module Kubernetes
     # expired. Internal use.
     attr_accessor :exec_credential
 
+    # Optional in-cluster credential (Kubernetes::InClusterConfig) attached by
+    # in-cluster loading; refreshed before requests when its token expired.
+    # Scoped to this configuration instance only. Internal use.
+    attr_accessor :in_cluster_credential
+
     # Set this to false to skip client side validation in the operation.
     # Default to true.
     # @return [true, false]
@@ -243,6 +248,15 @@ module Kubernetes
       'Basic ' + ["#{username}:#{password}"].pack('m').delete("\r\n")
     end
 
+    # Installs a complete Authorization header value (for example
+    # "Bearer xyz") into both auth key styles and clears a stale BearerToken
+    # prefix that would otherwise double the value.
+    def install_bearer_header!(header_value)
+      api_key['authorization'] = header_value
+      api_key['BearerToken'] = header_value
+      api_key_prefix.delete('BearerToken')
+    end
+
     # Returns Auth Settings hash for api client.
     def auth_settings
       {
@@ -251,7 +265,7 @@ module Kubernetes
             type: 'api_key',
             in: 'header',
             key: 'authorization',
-            value: api_key_with_prefix('BearerToken') || @api_key['authorization']
+            value: @api_key['BearerToken'] ? api_key_with_prefix('BearerToken') : @api_key['authorization']
           },
       }
     end

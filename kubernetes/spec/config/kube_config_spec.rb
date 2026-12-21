@@ -14,9 +14,12 @@
 
 require 'base64'
 require 'config/matchers'
+require 'fileutils'
 require 'fixtures/config/kube_config_hash'
 require 'helpers/file_fixtures'
 require 'spec_helper'
+require 'stringio'
+require 'tmpdir'
 
 require 'kubernetes/config/kube_config'
 require 'kubernetes/loader'
@@ -293,6 +296,70 @@ describe Kubernetes::KubeConfig do
             expect(actual).to be_same_configuration_as(expected)
           end
         end
+      end
+    end
+  end
+
+  context '#configure with an exec command' do
+    it 'resolves path-bearing exec commands against the kubeconfig directory' do
+      Dir.mktmpdir('kruby-exec-rel') do |tmpdir|
+        plugin = File.join(tmpdir, 'bin', 'plugin.sh')
+        FileUtils.mkdir_p(File.dirname(plugin))
+        File.write(plugin, <<~SCRIPT)
+          #!/bin/sh
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"relative-token"}}'
+        SCRIPT
+        FileUtils.chmod(0o755, plugin)
+        config_file = File.join(tmpdir, 'kubeconfig')
+        File.write(config_file, <<~YAML)
+          apiVersion: v1
+          clusters:
+          - cluster:
+              server: https://test-host:443
+            name: cl
+          contexts:
+          - context:
+              cluster: cl
+              user: exec-user
+            name: c
+          current-context: c
+          users:
+          - name: exec-user
+            user:
+              exec:
+                apiVersion: client.authentication.k8s.io/v1
+                command: bin/plugin.sh
+        YAML
+        config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+        Kubernetes::KubeConfig.new(config_file).configure(config, 'c')
+
+        expect(config.api_key['BearerToken']).to eq('Bearer relative-token')
+        expect(config.host).to eq('test-host:443')
+      end
+    end
+
+    it 'prepares static credentials only when no exec plugin is configured' do
+      Dir.mktmpdir('kruby-exec-precedence') do |tmpdir|
+        missing_token_file = File.join(tmpdir, 'missing-token')
+        user = {
+          'exec' => {
+            'apiVersion' => 'client.authentication.k8s.io/v1',
+            'command' => '/bin/true'
+          },
+          'tokenFile' => missing_token_file
+        }
+        kube_config = Kubernetes::KubeConfig.new(nil, {
+          'clusters' => [{ 'name' => 'cl', 'cluster' => { 'server' => 'https://test-host:443' } }],
+          'users' => [{ 'name' => 'exec-user', 'user' => user }],
+          'contexts' => [{ 'name' => 'c', 'context' => { 'cluster' => 'cl', 'user' => 'exec-user' } }],
+          'current-context' => 'c'
+        })
+
+        # The unreadable tokenFile must not raise: exec takes precedence.
+        resolved_user = kube_config.find_user('exec-user')
+
+        expect(resolved_user['token']).to be_nil
       end
     end
   end

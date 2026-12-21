@@ -72,20 +72,49 @@ module Kubernetes
       cluster = context['cluster'] || {}
 
       configuration.tap do |c|
-        if user['exec']
-          exec_credential = Kubernetes::ExecCredential.new(user['exec'])
-          exec_credential.configure(c)
-        else
-          header_value = user[AUTH_KEY]
-          if header_value
-            c.api_key[AUTH_KEY] = header_value
-            c.api_key[BEARER_TOKEN_KEY] = header_value
-          end
-        end
-
+        # TLS/server settings first so exec-provided certificates are applied
+        # after them and win over (normally unset) static kubeconfig paths.
         init_server(cluster, user, c)
+
+        # Credentials are scoped to the configuration instance: switching
+        # contexts or auth styles must not leave a stale provider attached.
+        c.exec_credential = nil
+        c.in_cluster_credential = nil
+        if user['exec']
+          Kubernetes::ExecCredential.new(
+            resolved_exec_command(user['exec']), ENV, exec_cluster_info(cluster, user)
+          ).configure(c)
+        elsif (header_value = user[AUTH_KEY])
+          c.install_bearer_header!(header_value)
+        end
       end
     end
+
+    private
+
+    # Relative exec plugin paths are resolved against the kubeconfig
+    # directory, matching kubectl; bare command names stay on PATH.
+    def resolved_exec_command(spec)
+      spec = spec.dup
+      command = spec['command']
+      if @path && command && command.include?(File::SEPARATOR) && !command.start_with?(File::SEPARATOR)
+        spec['command'] = File.expand_path(command, File.expand_path(base_path))
+      end
+      spec
+    end
+
+    # Cluster information for KUBERNETES_EXEC_INFO, only provided when the
+    # kubeconfig exec spec opts in via provideClusterInfo.
+    def exec_cluster_info(cluster, user)
+      return nil unless user.dig('exec', 'provideClusterInfo')
+
+      {
+        'server' => cluster['server'],
+        'insecureSkipTlsVerify' => cluster['insecure-skip-tls-verify'] ? true : false,
+        'certificateAuthorityData' => cluster['certificate-authority'] ? Base64.strict_encode64(File.read(cluster['certificate-authority'])) : nil
+      }
+    end
+  public
 
     def init_server(cluster, user, config)
       return unless (server = cluster['server'])
@@ -129,6 +158,11 @@ module Kubernetes
         Kubernetes.create_temp_file_and_set(user, 'client-key')
         user['client-certificate'] = resolve_path(user['client-certificate'])
         user['client-key'] = resolve_path(user['client-key'])
+        # exec credentials take precedence; static token files and basic
+        # credentials are prepared only when no exec plugin is configured,
+        # so an unreadable tokenFile cannot break an exec-only user.
+        next if user['exec']
+
         load_token_file(user)
         setup_auth(user)
       end

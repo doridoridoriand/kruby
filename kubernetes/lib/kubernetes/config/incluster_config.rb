@@ -87,30 +87,28 @@ module Kubernetes
       configuration.ssl_ca_cert = ca_cert
       return unless try_refresh_token
 
-      Configuration.instance_variable_set(:@in_cluster_config, self)
-      Configuration.prepend(Module.new do
-        # rubocop:disable Metrics/LineLength
-        def api_key_with_prefix(identifier, param_alias = nil)
-          in_cluster_config = self.class.instance_variable_get(:@in_cluster_config)
-          if in_cluster_config && (identifier == 'BearerToken' || identifier == 'authorization') &&
-             @api_key.key?('authorization') && in_cluster_config.token_expires_at <= Time.now
-            in_cluster_config.load_token
-            @api_key['authorization'] = 'Bearer ' + in_cluster_config.token
-            @api_key['BearerToken'] = 'Bearer ' + in_cluster_config.token
-          end
-          super identifier, param_alias
-        end
-        # rubocop:enable Metrics/LineLength
-      end)
+      # Refresh handling is scoped to this configuration instance: a
+      # kubeconfig-backed client in the same process must never pick up the
+      # service-account token. ApiClient#build_request calls
+      # #refresh_credentials before every request.
+      configuration.in_cluster_credential = self
+      configuration.exec_credential = nil
     end
     # rubocop:enable Metrics/AbcSize
+
+    # Reloads the service-account token and applies it when the cached one
+    # expired. Called before every request via ApiClient#build_request.
+    def refresh_credentials(configuration)
+      return if token_expires_at > Time.now
+
+      load_token
+      apply_credentials(configuration)
+    end
 
     private
 
     def apply_credentials(configuration)
-      header_value = "Bearer #{token}"
-      configuration.api_key['authorization'] = header_value
-      configuration.api_key['BearerToken'] = header_value
+      configuration.install_bearer_header!("Bearer #{token}")
     end
   end
 end

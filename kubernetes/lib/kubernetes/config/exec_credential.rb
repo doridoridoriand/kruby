@@ -31,6 +31,12 @@ module Kubernetes
   # configuration logger so embedding processes can observe it, and
   # `interactiveMode: Always` is rejected because this client cannot provide
   # a TTY.
+  #
+  # The provider only manages credentials it installed itself: when a refresh
+  # stops returning a token (or a certificate pair), previously installed
+  # credentials are removed, while static kubeconfig credentials configured
+  # next to the plugin are preserved. Executed PEM material is retired when a
+  # newer pair replaces it.
   class ExecCredential
     SUPPORTED_API_VERSIONS = %w[
       client.authentication.k8s.io/v1
@@ -41,22 +47,24 @@ module Kubernetes
 
     attr_reader :spec
 
-    def initialize(spec, env = ENV)
+    def initialize(spec, env = ENV, cluster_info = nil)
       @spec = spec || {}
       @env = env
+      @cluster_info = cluster_info
       @configuration = nil
       @mutex = Mutex.new
       @status = nil
       @expires_at = nil
+      @installed_token = false
+      @installed_cert_paths = nil
     end
 
     # Runs the plugin (or returns the cached credential) and applies it to the
     # given Kubernetes::Configuration.
     def configure(configuration)
       @configuration = configuration
-      @configuration.exec_credential = self
+      configuration.exec_credential = self
       apply_to_configuration(credential)
-      self.class.install_refresh_hook!
       configuration
     end
 
@@ -70,8 +78,8 @@ module Kubernetes
     end
 
     # Re-runs the plugin and updates the configuration when the cached
-    # credential is expired. Called before every request through
-    # Configuration#api_key_with_prefix.
+    # credential is expired. Called before every request via
+    # ApiClient#build_request, independent of the request's auth settings.
     def refresh_if_needed!
       @mutex.synchronize do
         return unless expired?
@@ -80,32 +88,19 @@ module Kubernetes
       end
     end
 
+    # Drops the cached credential when the API server reports 401 so the next
+    # request re-executes the plugin (mirrors client-go's exec provider).
+    def handle_unauthorized
+      @mutex.synchronize do
+        @status = nil
+        @expires_at = nil
+      end
+    end
+
     def expired?
       return true if @status.nil?
 
       @expires_at && @expires_at <= Time.now + TOKEN_REFRESH_LEEWAY_SECONDS
-    end
-
-    class << self
-      # Prepends a single refresh hook onto Kubernetes::Configuration so any
-      # configuration carrying an exec credential provider refreshes its
-      # token before building requests.
-      def install_refresh_hook!
-        @refresh_hook_mutex ||= Mutex.new
-        @refresh_hook_mutex.synchronize do
-          return if @refresh_hook_installed
-
-          Kubernetes::Configuration.prepend(REFRESH_HOOK)
-          @refresh_hook_installed = true
-        end
-      end
-    end
-
-    REFRESH_HOOK = Module.new do
-      def api_key_with_prefix(identifier, param_alias = nil)
-        instance_variable_get(:@exec_credential)&.refresh_if_needed!
-        super identifier, param_alias
-      end
     end
 
     private
@@ -126,6 +121,10 @@ module Kubernetes
       parse_output(stdout)
     rescue Errno::ENOENT
       raise ConfigError, failure_message("exec: credential plugin #{plugin.inspect} not found", nil)
+    rescue SystemCallError => e
+      raise ConfigError, failure_message(
+        "exec: credential plugin #{plugin.inspect} could not be launched (#{e.class.name.split('::').last}: #{e.message})", nil
+      )
     end
 
     def validate_spec!
@@ -154,8 +153,23 @@ module Kubernetes
 
     def run_plugin(plugin)
       env = @env.to_h.merge(plugin_env)
+      env['KUBERNETES_EXEC_INFO'] = JSON.generate(exec_info)
       args = Array(@spec['args'])
-      Open3.capture3(env, plugin, *args)
+      # Array form: the plugin path is never shell-interpreted, so paths with
+      # spaces or shell metacharacters keep their literal meaning.
+      Open3.capture3(env, [plugin, plugin], *args)
+    end
+
+    # Mirrors client-go's ExecCredential request object passed through the
+    # KUBERNETES_EXEC_INFO environment variable.
+    def exec_info
+      spec_info = { 'interactive' => false }
+      spec_info['cluster'] = @cluster_info if @cluster_info
+      {
+        'apiVersion' => @spec['apiVersion'],
+        'kind' => 'ExecCredential',
+        'spec' => spec_info
+      }
     end
 
     def plugin_env
@@ -195,30 +209,51 @@ module Kubernetes
       nil
     end
 
+    # Applies the plugin result to the configuration. Only credentials this
+    # provider installed are cleared when absent from a newer result, so
+    # static kubeconfig credentials stay intact.
     def apply_to_configuration(status)
       configuration = @configuration
       return unless configuration
 
       token = status['token']
       if token && !token.empty?
-        header_value = "Bearer #{token}"
-        configuration.api_key['BearerToken'] = header_value
-        configuration.api_key['authorization'] = header_value
+        configuration.install_bearer_header!("Bearer #{token}")
+        @installed_token = true
+      elsif @installed_token
+        configuration.api_key.delete('BearerToken')
+        configuration.api_key.delete('authorization')
+        @installed_token = false
       end
 
       cert = status['clientCertificateData']
       key = status['clientKeyData']
       if cert && !cert.empty? && key && !key.empty?
+        retire_installed_certificates
         configuration.cert_file = write_pem_temp_file(cert, 'exec-cert')
         configuration.key_file = write_pem_temp_file(key, 'exec-key')
-      else
+        @installed_cert_paths = [configuration.cert_file, configuration.key_file]
+      elsif @installed_cert_paths
+        retire_installed_certificates
         configuration.cert_file = nil
         configuration.key_file = nil
+        @installed_cert_paths = nil
+      end
+    end
+
+    def retire_installed_certificates
+      Array(@installed_cert_paths).each do |path|
+        next unless path
+
+        File.delete(path) if File.exist?(path)
+      rescue SystemCallError
+        nil
       end
     end
 
     def write_pem_temp_file(content, prefix)
-      tempfile = Tempfile.create("#{prefix}-#{Process.pid}", @configuration.temp_folder_path || Dir.tmpdir)
+      directory = @configuration.temp_folder_path || Dir.tmpdir
+      tempfile = Tempfile.create("#{prefix}-#{Process.pid}", directory)
       tempfile.write(content)
       tempfile.close
       tempfile.path

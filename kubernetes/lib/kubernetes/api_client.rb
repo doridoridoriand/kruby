@@ -87,6 +87,10 @@ module Kubernetes
             fail ApiError.new(:code => 0,
                               :message => response.return_message)
           else
+            # Let an attached exec credential provider drop its cached token
+            # so the NEXT request re-executes the plugin after a 401.
+            @config.exec_credential&.handle_unauthorized if response.code.to_i == 401
+
             fail ApiError.new(:code => response.code,
                               :response_headers => response.headers,
                               :response_body => response.body),
@@ -109,6 +113,7 @@ module Kubernetes
     # @option opts [Object] :body HTTP body (JSON/XML)
     # @return [Typhoeus::Request] A Typhoeus Request
     def build_request(http_method, path, opts = {})
+      refresh_credentials
       url = build_request_url(path, opts)
       http_method = http_method.to_sym.downcase
 
@@ -149,6 +154,16 @@ module Kubernetes
       download_file(request) if opts[:return_type] == 'File'
       request
     end
+
+    # Refreshes credentials attached to the configuration (in-cluster
+    # service-account token, exec credential plugins) before the request is
+    # built, so every request path — including client-certificate requests
+    # built without auth_names — carries fresh credentials.
+    def refresh_credentials
+      @config&.in_cluster_credential&.refresh_credentials(@config)
+      @config&.exec_credential&.refresh_if_needed!
+    end
+    private :refresh_credentials
 
     # Builds the HTTP request body
     #

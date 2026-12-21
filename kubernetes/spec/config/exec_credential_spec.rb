@@ -199,7 +199,7 @@ RSpec.describe Kubernetes::ExecCredential do
       expect(configuration.api_key["authorization"]).to eq("Bearer tok-2")
     end
 
-    it "refreshes through the configuration hook before building a request" do
+    it "refreshes through the api client before building a request" do
       expired = (Time.now - 60).utc.iso8601
       marker_a = File.join(tmpdir, "marker-a3")
       marker_b = File.join(tmpdir, "marker-b3")
@@ -207,7 +207,64 @@ RSpec.describe Kubernetes::ExecCredential do
       provider = described_class.new(spec_for(plugin))
       provider.configure(configuration)
 
+      Kubernetes::ApiClient.new(configuration).build_request(:GET, "/api/v1/pods", auth_names: ["BearerToken"])
+
       expect(configuration.api_key_with_prefix("BearerToken")).to eq("Bearer tok-2")
+    end
+
+    it "refreshes on requests built without auth_names" do
+      expired = (Time.now - 60).utc.iso8601
+      marker_a = File.join(tmpdir, "marker-a4")
+      marker_b = File.join(tmpdir, "marker-b4")
+      plugin = counting_plugin("hook-noauth", marker_a, marker_b, expiry: expired)
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+
+      Kubernetes::ApiClient.new(configuration).build_request(:GET, "/api/v1/pods")
+
+      expect(File.exist?(marker_b)).to be(true)
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
+    end
+
+    it "converts non-executable plugin launch failures into ConfigError" do
+      plugin = token_plugin("not-executable", "tok-1")
+      FileUtils.chmod(0o644, plugin)
+      provider = described_class.new(spec_for(plugin))
+
+      expect do
+        provider.configure(configuration)
+      end.to raise_error(Kubernetes::ConfigError, /could not be launched/)
+    end
+
+    it "passes the KUBERNETES_EXEC_INFO request object to the plugin" do
+      info_path = File.join(tmpdir, "exec-info.json")
+      plugin = write_plugin("exec-info", <<~SCRIPT)
+        #!/bin/sh
+        echo "$KUBERNETES_EXEC_INFO" > #{info_path}
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"tok-1"}}'
+      SCRIPT
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+
+      info = JSON.parse(File.read(info_path))
+      expect(info["apiVersion"]).to eq("client.authentication.k8s.io/v1")
+      expect(info["kind"]).to eq("ExecCredential")
+      expect(info["spec"]).to eq("interactive" => false)
+    end
+
+    it "includes cluster information only when provideClusterInfo is set" do
+      info_path = File.join(tmpdir, "exec-info-cluster.json")
+      plugin = write_plugin("exec-info-cluster", <<~SCRIPT)
+        #!/bin/sh
+        echo "$KUBERNETES_EXEC_INFO" > #{info_path}
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"tok-1"}}'
+      SCRIPT
+      spec = spec_for(plugin)
+      spec["provideClusterInfo"] = true
+      described_class.new(spec, ENV, { "server" => "https://example.invalid" }).configure(configuration)
+
+      info = JSON.parse(File.read(info_path))
+      expect(info["spec"]).to eq("interactive" => false, "cluster" => { "server" => "https://example.invalid" })
     end
 
     it "propagates plugin failures during refresh" do
@@ -228,6 +285,90 @@ RSpec.describe Kubernetes::ExecCredential do
       expect do
         provider.refresh_if_needed!
       end.to raise_error(Kubernetes::ConfigError, /exited with status 9/)
+    end
+
+    it "clears an installed token when the refresh returns only certificates" do
+      expired = (Time.now - 60).utc.iso8601
+      plugin = write_plugin("token-then-cert", <<~SCRIPT)
+        #!/bin/sh
+        if [ -f #{tmpdir}/phase2 ]; then
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"clientCertificateData":"CERT-2","clientKeyData":"KEY-2"}}'
+        else
+          touch #{tmpdir}/phase2
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","token":"tok-1"}}'
+        fi
+      SCRIPT
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
+
+      provider.refresh_if_needed!
+
+      expect(configuration.api_key).not_to include("BearerToken")
+      expect(configuration.api_key).not_to include("authorization")
+      expect(File.read(configuration.cert_file)).to eq("CERT-2")
+      expect(File.read(configuration.key_file)).to eq("KEY-2")
+    end
+
+    it "retires installed certificate files and clears the token when the refresh is token-only" do
+      expired = (Time.now - 60).utc.iso8601
+      plugin = write_plugin("cert-then-token", <<~SCRIPT)
+        #!/bin/sh
+        if [ -f #{tmpdir}/phase3 ]; then
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","token":"tok-2"}}'
+        else
+          touch #{tmpdir}/phase3
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","clientCertificateData":"CERT-1","clientKeyData":"KEY-1"}}'
+        fi
+      SCRIPT
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+      old_cert = configuration.cert_file
+      old_key = configuration.key_file
+
+      provider.refresh_if_needed!
+
+      expect(File.exist?(old_cert)).to be(false)
+      expect(File.exist?(old_key)).to be(false)
+      expect(configuration.cert_file).to be_nil
+      expect(configuration.key_file).to be_nil
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
+    end
+
+    it "preserves static kubeconfig certificates when the plugin only provides a token" do
+      configuration.cert_file = File.join(tmpdir, "static-client.crt")
+      configuration.key_file = File.join(tmpdir, "static-client.key")
+      File.write(configuration.cert_file, "STATIC-CERT")
+      File.write(configuration.key_file, "STATIC-KEY")
+
+      token_plugin("static-keep", "tok-1")
+      plugin = File.join(tmpdir, "static-keep")
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
+      expect(configuration.cert_file).to eq(File.join(tmpdir, "static-client.crt"))
+      expect(File.read(configuration.cert_file)).to eq("STATIC-CERT")
+    end
+
+    it "drops the cached credential on 401 so the next request re-executes the plugin" do
+      counter = File.join(tmpdir, "runs-401")
+      plugin = write_plugin("on-401", <<~SCRIPT)
+        #!/bin/sh
+        n=$(cat #{counter} 2>/dev/null || echo 0)
+        n=$(( n + 1 ))
+        echo "$n" > #{counter}
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"run-'"$n"'"}}'
+      SCRIPT
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer run-1")
+
+      provider.handle_unauthorized
+      provider.refresh_if_needed!
+
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer run-2")
+      expect(File.read(counter).to_i).to eq(2)
     end
   end
 end
