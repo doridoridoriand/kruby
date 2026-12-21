@@ -110,18 +110,20 @@ module Kubernetes
 
     # Cluster information for KUBERNETES_EXEC_INFO, only provided when the
     # kubeconfig exec spec opts in via provideClusterInfo. Field names follow
-    # client-go's ExecCredentialSpec (camelCase on the wire).
+    # the clientauthentication API (hyphenated, as serialized by client-go's
+    # ExecCredentialSpec; see kubernetes.io/docs/reference/config-api/
+    # client-authentication.v1).
     def exec_cluster_info(cluster, user)
       return nil unless user.dig('exec', 'provideClusterInfo')
 
       cluster_info = {
         'server' => cluster['server'],
-        'insecureSkipTlsVerify' => cluster['insecure-skip-tls-verify'] ? true : false
+        'insecure-skip-tls-verify' => cluster['insecure-skip-tls-verify'] ? true : false
       }
-      cluster_info['tlsServerName'] = cluster['tls-server-name'] if cluster['tls-server-name']
-      cluster_info['proxyURL'] = cluster['proxy-url'] if cluster['proxy-url']
+      cluster_info['tls-server-name'] = cluster['tls-server-name'] if cluster['tls-server-name']
+      cluster_info['proxy-url'] = cluster['proxy-url'] if cluster['proxy-url']
       if cluster['certificate-authority']
-        cluster_info['certificateAuthorityData'] = Base64.strict_encode64(File.read(cluster['certificate-authority']))
+        cluster_info['certificate-authority-data'] = Base64.strict_encode64(File.read(cluster['certificate-authority']))
       end
       cluster_info
     end

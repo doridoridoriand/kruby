@@ -15,7 +15,6 @@
 require 'base64'
 require 'json'
 require 'open3'
-require 'tempfile'
 require 'thread'
 require 'time'
 require 'tmpdir'
@@ -44,6 +43,7 @@ module Kubernetes
     ].freeze
     TOKEN_REFRESH_LEEWAY_SECONDS = 10
     STDERR_PREVIEW_LIMIT = 500
+    CERT_DIR_PREFIX = 'kruby-exec-cred'
 
     attr_reader :spec
 
@@ -57,7 +57,7 @@ module Kubernetes
       @expires_at = nil
       @installed_token = false
       @installed_cert_paths = nil
-      @retired_cert_paths = nil
+      @cert_dir = nil
     end
 
     # Runs the plugin (or returns the cached credential) and applies it to the
@@ -212,10 +212,7 @@ module Kubernetes
 
     # Applies the plugin result to the configuration. Only credentials this
     # provider installed are cleared when absent from a newer result, so
-    # static kubeconfig credentials stay intact. The immediately superseded
-    # PEM pair stays on disk for one more refresh cycle, so requests that
-    # were already built with its paths (the TLS options are captured when
-    # the request is built) can still complete.
+    # static kubeconfig credentials stay intact.
     def apply_to_configuration(status)
       configuration = @configuration
       return unless configuration
@@ -233,38 +230,40 @@ module Kubernetes
       cert = status['clientCertificateData']
       key = status['clientKeyData']
       if cert && !cert.empty? && key && !key.empty?
-        retire_certificate_pair
-        configuration.cert_file = write_pem_temp_file(cert, 'exec-cert')
-        configuration.key_file = write_pem_temp_file(key, 'exec-key')
-        @installed_cert_paths = [configuration.cert_file, configuration.key_file]
-      elsif @installed_cert_paths || @retired_cert_paths
-        retire_certificate_pair
+        install_certificate_pair(cert, key)
+      elsif @installed_cert_paths
         configuration.cert_file = nil
         configuration.key_file = nil
         @installed_cert_paths = nil
       end
     end
 
-    # Deletes the pair retired two refresh cycles ago and moves the currently
-    # installed pair into retirement (one cycle of grace for in-flight
-    # requests).
-    def retire_certificate_pair
-      Array(@retired_cert_paths).each do |path|
-        next unless path
-
-        File.delete(path) if File.exist?(path)
-      rescue SystemCallError
-        nil
-      end
-      @retired_cert_paths = @installed_cert_paths
+    # Installs the pair at stable paths inside a provider-private temp dir and
+    # refreshes them in place (write to a unique temp name + atomic rename).
+    # Requests already built with these paths keep valid files no matter when
+    # they run — ApiClient#build_request only captures the paths — and no
+    # credential material accumulates across refreshes. Superseded content
+    # stays on disk until the process exits, inside a 0700 directory.
+    def install_certificate_pair(cert, key)
+      ensure_cert_dir
+      cert_path = File.join(@cert_dir, 'client.crt')
+      key_path = File.join(@cert_dir, 'client.key')
+      atomic_write(cert_path, cert)
+      atomic_write(key_path, key)
+      @configuration.cert_file = cert_path
+      @configuration.key_file = key_path
+      @installed_cert_paths = [cert_path, key_path]
     end
 
-    def write_pem_temp_file(content, prefix)
-      directory = @configuration.temp_folder_path || Dir.tmpdir
-      tempfile = Tempfile.create("#{prefix}-#{Process.pid}", directory)
-      tempfile.write(content)
-      tempfile.close
-      tempfile.path
+    def ensure_cert_dir
+      @cert_dir ||= Dir.mktmpdir(CERT_DIR_PREFIX)
+      File.chmod(0o700, @cert_dir)
+    end
+
+    def atomic_write(path, content)
+      temp = File.join(@cert_dir, ".#{File.basename(path)}.#{Process.pid}.#{Thread.current.object_id}")
+      File.open(temp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(content) }
+      File.rename(temp, path)
     end
 
     def failure_message(prefix, stderr)

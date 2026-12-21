@@ -279,7 +279,7 @@ RSpec.describe Kubernetes::ExecCredential do
       expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
     end
 
-    it "retains the superseded certificate pair for one refresh cycle" do
+    it "refreshes the certificate pair in place at stable paths" do
       expired = (Time.now - 60).utc.iso8601
       counter = File.join(tmpdir, "cert-rotation-count")
       plugin = write_plugin("cert-rotation", <<~SCRIPT)
@@ -294,15 +294,19 @@ RSpec.describe Kubernetes::ExecCredential do
       first_cert = configuration.cert_file
 
       provider.refresh_if_needed!
-      second_cert = configuration.cert_file
-      expect(File.read(second_cert)).to eq("CERT-2")
-      expect(File.exist?(first_cert)).to be(true) # one refresh cycle of grace
+
+      # The path stays stable and the content is replaced atomically, so
+      # requests built before the refresh keep a valid file to read.
+      expect(configuration.cert_file).to eq(first_cert)
+      expect(File.read(configuration.cert_file)).to eq("CERT-2")
+      expect(File.read(configuration.key_file)).to eq("KEY-2")
+      expect(File.exist?(File.join(tmpdir, "cert-rotation-count"))).to be(true)
 
       provider.refresh_if_needed!
 
       expect(File.read(configuration.cert_file)).to eq("CERT-3")
-      expect(File.exist?(first_cert)).to be(false)
-      expect(File.exist?(second_cert)).to be(true)
+      expect(File.exist?(first_cert)).to be(true)
+      expect(Dir.children(File.dirname(first_cert)).sort).to eq(["client.crt", "client.key"])
     end
 
     it "propagates plugin failures during refresh" do
@@ -369,13 +373,14 @@ RSpec.describe Kubernetes::ExecCredential do
       expect(configuration.cert_file).to be_nil
       expect(configuration.key_file).to be_nil
       expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
-      # The superseded pair survives one refresh cycle for in-flight requests.
+      # The provider-private files stay on disk until the process exits; the
+      # configuration simply stops referencing them.
       expect(File.exist?(old_cert)).to be(true)
 
       provider.refresh_if_needed!
 
-      expect(File.exist?(old_cert)).to be(false)
-      expect(File.exist?(old_key)).to be(false)
+      expect(configuration.cert_file).to be_nil
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
     end
 
     it "preserves static kubeconfig certificates when the plugin only provides a token" do

@@ -362,6 +362,57 @@ describe Kubernetes::KubeConfig do
         expect(resolved_user['token']).to be_nil
       end
     end
+
+    it 'passes hyphenated clientauthentication cluster info when provideClusterInfo is set' do
+      Dir.mktmpdir('kruby-exec-cluster') do |tmpdir|
+        ca_file = File.join(tmpdir, 'ca.pem')
+        File.write(ca_file, "CA-PEM")
+        info_path = File.join(tmpdir, 'exec-info.json')
+        plugin = File.join(tmpdir, 'plugin.sh')
+        File.write(plugin, <<~SCRIPT)
+          #!/bin/sh
+          echo "$KUBERNETES_EXEC_INFO" > #{info_path}
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"cluster-token"}}'
+        SCRIPT
+        FileUtils.chmod(0o755, plugin)
+        config_file = File.join(tmpdir, 'kubeconfig')
+        File.write(config_file, <<~YAML)
+          apiVersion: v1
+          clusters:
+          - cluster:
+              server: https://test-host:443
+              tls-server-name: k8s.example.test
+              proxy-url: http://proxy.example.test:3128
+              certificate-authority: #{ca_file}
+            name: cl
+          contexts:
+          - context:
+              cluster: cl
+              user: exec-user
+            name: c
+          current-context: c
+          users:
+          - name: exec-user
+            user:
+              exec:
+                apiVersion: client.authentication.k8s.io/v1
+                command: #{plugin}
+                provideClusterInfo: true
+        YAML
+        config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+        Kubernetes::KubeConfig.new(config_file).configure(config, 'c')
+
+        cluster = JSON.parse(File.read(info_path)).fetch('spec').fetch('cluster')
+        expect(cluster).to include(
+          'server' => 'https://test-host:443',
+          'insecure-skip-tls-verify' => false,
+          'tls-server-name' => 'k8s.example.test',
+          'proxy-url' => 'http://proxy.example.test:3128',
+          'certificate-authority-data' => Base64.strict_encode64("CA-PEM")
+        )
+      end
+    end
   end
 
   context '#configure when reusing a configuration' do
