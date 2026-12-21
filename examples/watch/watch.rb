@@ -31,8 +31,14 @@ puts "Watching pods in the default namespace. Press Ctrl+C to stop."
 # query parameters (label selectors etc.) and bookmarks are handled for you.
 # - resume: true (default) reconnects from the last resourceVersion on any
 #   connection loss, including BOOKMARK events.
-# - deserialize: true builds the item model (V1Pod) for each event.
+# - deserialize: true builds the item model (V1Pod) for each event; ERROR
+#   events keep their raw Status Hash (they carry no Pod payload).
 watch.stream(core_api, :list_namespaced_pod, "default", deserialize: true) do |event|
+  if event["type"] == "ERROR"
+    puts "ERROR #{event['object'].inspect}"
+    next
+  end
+
   puts "#{event['type']} #{event['object'].metadata.name}"
 end
 

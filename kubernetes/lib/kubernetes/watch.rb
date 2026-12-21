@@ -191,9 +191,12 @@ module Kubernetes
       query = plan.query_params.dup
       query[:watch] = true
       query[:allowWatchBookmarks] = true unless query.key?(:allowWatchBookmarks)
-      query[:'resourceVersion'] = watch_resource_version if watch_resource_version
+      # The initial resourceVersion is passed only through connect's argument
+      # so a 410 reset can clear it; leaving it embedded in the URL would
+      # request the same expired version on every reset.
+      initial_resource_version = watch_resource_version || query.delete(:'resourceVersion')
 
-      connect(build_watch_url(plan.path, query), watch_resource_version, resume: resume) do |event|
+      connect(build_watch_url(plan.path, query), initial_resource_version, resume: resume) do |event|
         block.call(present_event(event, plan, deserialize: deserialize))
       end
     end
@@ -214,20 +217,19 @@ module Kubernetes
 
     # Runs the generated list operation against a capturing API client to
     # obtain the request plan (resource path, query parameters and response
-    # type) without performing any HTTP request.
+    # type) without performing any HTTP traffic. A duplicate instance is
+    # probed so concurrent operations on the caller's API object are never
+    # affected.
     def request_plan(api, method_name, *args, **opts)
-      api_instance = api.is_a?(Class) ? api.new(@client) : api
+      api_instance = api.is_a?(Class) ? api.new(@client) : api.dup
       unless api_instance.respond_to?(:api_client)
         raise ArgumentError, 'watch.stream requires a generated API instance or class'
       end
 
-      original_client = api_instance.api_client
-      api_instance.api_client = self.class.probe_client(original_client.config)
+      api_instance.api_client = self.class.probe_client(api_instance.api_client.config)
       api_instance.public_send(method_name, *args, **opts)
     rescue RequestCaptured => e
       e.plan
-    ensure
-      api_instance.api_client = original_client
     end
 
     # A subclass of ApiClient whose call_api never performs HTTP traffic; it

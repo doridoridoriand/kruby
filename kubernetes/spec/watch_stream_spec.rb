@@ -31,12 +31,18 @@ RSpec.describe Kubernetes::Watch, "#stream" do
         self
       end
 
+      def on_headers(&block)
+        @on_headers = block
+        self
+      end
+
       def on_complete(&block)
         @on_complete = block
         self
       end
 
       def run
+        @on_headers&.call(response)
         chunks.each { |chunk| @on_body.call(chunk) }
         @on_complete&.call(response)
         response
@@ -149,6 +155,67 @@ RSpec.describe Kubernetes::Watch, "#stream" do
     watch.stream(core_api, :list_namespaced_pod, "default", watch_resource_version: "42", resume: false) { |_e| nil }
 
     expect(query_of(captured.first)["resourceVersion"]).to eq("42")
+  end
+
+  it "clears the initial resourceVersion from the URL after a 410 reset" do
+    request_one = Fakes::FakeWatchRequest.new(
+      chunks: ["{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":410,\"message\":\"too old resource version\"}}\n"],
+      response: Fakes::FakeResponse.new(code: 200)
+    )
+    request_two = Fakes::FakeWatchRequest.new(
+      chunks: [pod_event("ADDED", "nginx", "10")],
+      response: Fakes::FakeResponse.new(code: 200)
+    )
+    captured = stub_watch_requests(request_one, request_two)
+
+    events = []
+    expect do
+      watch.stream(core_api, :list_namespaced_pod, "default", watch_resource_version: "42") do |event|
+        events << event
+        raise "stop-stream" if events.length >= 1
+      end
+    end.to raise_error("stop-stream")
+
+    expect(query_of(captured[0])["resourceVersion"]).to eq("42")
+    expect(query_of(captured[1])).not_to include("resourceVersion")
+  end
+
+  it "uses a list operation's resource_version only as the initial watch version" do
+    request_one = Fakes::FakeWatchRequest.new(
+      chunks: ["{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":410,\"message\":\"too old resource version\"}}\n"],
+      response: Fakes::FakeResponse.new(code: 200)
+    )
+    request_two = Fakes::FakeWatchRequest.new(
+      chunks: [pod_event("ADDED", "nginx", "10")],
+      response: Fakes::FakeResponse.new(code: 200)
+    )
+    captured = stub_watch_requests(request_one, request_two)
+
+    expect do
+      watch.stream(core_api, :list_namespaced_pod, "default", resource_version: "7") do |_event|
+        raise "stop-stream"
+      end
+    end.to raise_error("stop-stream")
+
+    expect(query_of(captured[0])["resourceVersion"]).to eq("7")
+    expect(query_of(captured[1])).not_to include("resourceVersion")
+  end
+
+  it "probes a duplicate API instance and leaves the caller's api_client untouched" do
+    original_client = core_api.api_client
+    stub_watch_requests(
+      Fakes::FakeWatchRequest.new(chunks: [], response: Fakes::FakeResponse.new(code: 200))
+    )
+
+    watch.stream(core_api, :list_namespaced_pod, "default", resume: false) { |_e| nil }
+
+    expect(core_api.api_client).to equal(original_client)
+  end
+
+  it "raises ArgumentError for objects that are not generated API instances" do
+    expect do
+      watch.stream(Object.new, :some_method)
+    end.to raise_error(ArgumentError, /requires a generated API instance or class/)
   end
 
   it "resumes from the last event resourceVersion after a clean stream end" do
