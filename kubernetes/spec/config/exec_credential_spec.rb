@@ -28,13 +28,11 @@ RSpec.describe Kubernetes::ExecCredential do
     path
   end
 
-  def token_plugin(name, token_expr, expiry: nil)
-    expiry_field = expiry ? %(\\"expirationTimestamp\\":\\"#{expiry}\\",) : ""
-    script = <<~SCRIPT
+  def token_plugin(name, token)
+    write_plugin(name, <<~SCRIPT)
       #!/bin/sh
-      printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{#{expiry_field}\\"token\\":\\"#{token_expr}\\"}}\\n'
+      echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"#{token}"}}'
     SCRIPT
-    write_plugin(name, script)
   end
 
   def spec_for(command, args: nil, api_version: "client.authentication.k8s.io/v1", env: nil, interactive: nil)
@@ -67,11 +65,10 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "installs a client certificate pair from PEM content" do
-      script = <<~SCRIPT
+      plugin = write_plugin("cert", <<~SCRIPT)
         #!/bin/sh
-        printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"clientCertificateData":"CERT-PEM","clientKeyData":"KEY-PEM"}}\\n'
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"clientCertificateData":"CERT-PEM","clientKeyData":"KEY-PEM"}}'
       SCRIPT
-      plugin = write_plugin("cert", script)
       provider = described_class.new(spec_for(plugin))
 
       provider.configure(configuration)
@@ -141,11 +138,10 @@ RSpec.describe Kubernetes::ExecCredential do
   describe "env handling" do
     it "passes env entries and inherits the parent environment" do
       ENV["KRUBY_EXEC_CREDENTIAL_SPEC_PARENT"] = "parent"
-      script = <<~SCRIPT
+      plugin = write_plugin("envplugin", <<~SCRIPT)
         #!/bin/sh
-        printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"%s"}}\\n' "$KRUBY_EXEC_CREDENTIAL_SPEC_PARENT-$KUBECFG_ENV"
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"'"$KRUBY_EXEC_CREDENTIAL_SPEC_PARENT-$KUBECFG_ENV"'"}}'
       SCRIPT
-      plugin = write_plugin("envplugin", script)
       spec = spec_for(plugin, env: [{ "name" => "KUBECFG_ENV", "value" => "env-value" }])
 
       begin
@@ -160,7 +156,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
   describe "#credential and refresh" do
     def counting_plugin(name, marker_a, marker_b, expiry: nil)
-      expiry_field = expiry ? '\\"expirationTimestamp\\":\\"' + expiry + '\\",' : ""
+      expiry_field = expiry ? "\"expirationTimestamp\":\"#{expiry}\"," : ""
       script = <<~SCRIPT
         #!/bin/sh
         if [ -f #{marker_a} ]; then
@@ -170,7 +166,7 @@ RSpec.describe Kubernetes::ExecCredential do
           TOKEN=tok-1
           touch #{marker_a}
         fi
-        printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{#{expiry_field}\\"token\\":\\"%s\\"}}\\n' "$TOKEN"
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{#{expiry_field}"token":"'"$TOKEN"'"}}'
       SCRIPT
       write_plugin(name, script)
     end
@@ -217,16 +213,15 @@ RSpec.describe Kubernetes::ExecCredential do
     it "propagates plugin failures during refresh" do
       expired = (Time.now - 60).utc.iso8601
       ran_once = File.join(tmpdir, "ran-once")
-      script = <<~SCRIPT
+      plugin = write_plugin("once-then-fail", <<~SCRIPT)
         #!/bin/sh
         if [ -f #{ran_once} ]; then
           echo 'refresh failed' >&2
           exit 9
         fi
         touch #{ran_once}
-        printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","token":"tok-1"}}\\n'
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","token":"tok-1"}}'
       SCRIPT
-      plugin = write_plugin("once-then-fail", script)
       provider = described_class.new(spec_for(plugin))
       provider.configure(configuration)
 

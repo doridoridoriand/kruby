@@ -338,7 +338,7 @@ RSpec.describe "Authentication mechanisms" do
       plugin = File.join(tmpdir, "plugin.sh")
       File.write(plugin, <<~SCRIPT)
         #!/bin/sh
-        printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"kube-token"}}\\n'
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"kube-token"}}'
       SCRIPT
       FileUtils.chmod(0o755, plugin)
       config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
