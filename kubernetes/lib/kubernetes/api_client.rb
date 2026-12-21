@@ -22,6 +22,15 @@ module Kubernetes
   class ApiClient
     @default_mutex = Mutex.new
 
+    # Patch media types accepted by Kubernetes patch operations.
+    PATCH_CONTENT_TYPES = [
+      'application/json-patch+json',
+      'application/merge-patch+json',
+      'application/strategic-merge-patch+json',
+      'application/apply-patch+yaml',
+      'application/apply-patch+cbor'
+    ].freeze
+
     # The Configuration object holding settings to be used in the API client.
     attr_accessor :config
 
@@ -115,6 +124,16 @@ module Kubernetes
       header_params = @default_headers.merge(opts[:header_params] || {})
       query_params = opts[:query_params] || {}
       form_params = opts[:form_params] || {}
+
+      # Kubernetes patch operations: honor an explicit :content_type option
+      # first (the generated code overwrites Content-Type inside
+      # :header_params), then reconcile the selected patch media type with
+      # the serialized body.
+      if opts.key?(:content_type) && !opts[:content_type].nil?
+        header_params['Content-Type'] = opts[:content_type]
+      else
+        reconcile_patch_content_type!(header_params, opts)
+      end
 
       update_params_for_auth! header_params, query_params, opts[:auth_names]
 
@@ -364,10 +383,61 @@ module Kubernetes
     def select_header_content_type(content_types)
       # use application/json by default
       return 'application/json' if content_types.nil? || content_types.empty?
+
+      # Kubernetes patch operations accept several patch media types; prefer
+      # strategic merge patch (kubectl semantics) over the generic JSON
+      # fallback, which only suits RFC 6902 documents.
+      patch_content_type = select_patch_content_type(content_types)
+      return patch_content_type if patch_content_type
+
       # use JSON when present, otherwise use the first one
       json_content_type = content_types.find { |s| json_mime?(s) }
       json_content_type || content_types.first
     end
+
+    # Select the Kubernetes patch media type for a patch operation.
+    #
+    # Strategic merge patch is evaluated server-side against the resource
+    # schema, so a partial object behaves like `kubectl patch`. Custom
+    # objects have no client-side schema knowledge and default to JSON merge
+    # patch. JSON patch documents (arrays of operations) are reconciled later
+    # in #build_request when the serialized body is a JSON array.
+    def select_patch_content_type(content_types)
+      return 'application/strategic-merge-patch+json' if content_types.include?('application/strategic-merge-patch+json')
+
+      return 'application/merge-patch+json' if content_types.include?('application/merge-patch+json')
+
+      content_types.find { |s| PATCH_CONTENT_TYPES.include?(s) }
+    end
+
+    # Align the patch Content-Type with the serialized patch body.
+    #
+    # Generated operations choose the patch media type before serializing the
+    # body, so a JSON patch document (always a top-level array) would
+    # otherwise be sent as a merge patch. Merge and strategic merge bodies
+    # are always objects, so a serialized array safely identifies a JSON
+    # patch document. Leading whitespace is ignored because String bodies
+    # pass through #object_to_http_body unchanged.
+    def reconcile_patch_content_type!(header_params, opts)
+      content_type = header_params['Content-Type']
+      return unless content_type == 'application/merge-patch+json' ||
+                    content_type == 'application/strategic-merge-patch+json'
+      return unless patch_array_body?(opts[:body])
+
+      header_params['Content-Type'] = 'application/json-patch+json'
+    end
+
+    # A JSON Patch document is always a top-level array; merge and strategic
+    # merge patch bodies are always objects. Recognize both serialized
+    # strings (String bodies pass through #object_to_http_body unchanged) and
+    # raw Arrays (serialized by #build_request_body).
+    def patch_array_body?(body)
+      return true if body.is_a?(Array)
+
+      body.is_a?(String) && body =~ /\A\s*\[/
+    end
+    private :patch_array_body?
+    private :select_patch_content_type, :reconcile_patch_content_type!
 
     # Convert object (array, hash, object, etc) to JSON string.
     # @param [Object] model object to be converted into JSON string
