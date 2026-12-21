@@ -364,6 +364,21 @@ describe Kubernetes::KubeConfig do
     end
   end
 
+  context '#configure when reusing a configuration' do
+    it 'clears the previous context credentials' do
+      config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+      kube_config.configure(config, 'context_token')
+      expect(config.api_key['BearerToken']).to be_a(String)
+
+      kube_config.configure(config, 'context_ssl')
+
+      expect(config.api_key).not_to include('BearerToken')
+      expect(config.api_key).not_to include('authorization')
+      expect(config.api_key).not_to include(Kubernetes::KubeConfig::AUTH_KEY)
+    end
+  end
+
   context '#list_context_names' do
     it 'should list context names' do
       # rubocop:disable LineLength

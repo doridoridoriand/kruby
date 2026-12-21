@@ -77,9 +77,14 @@ module Kubernetes
         init_server(cluster, user, c)
 
         # Credentials are scoped to the configuration instance: switching
-        # contexts or auth styles must not leave a stale provider attached.
+        # contexts or auth styles must not leave a stale provider attached,
+        # and a reused configuration must not carry the previous context's
+        # bearer header to the newly selected server.
         c.exec_credential = nil
         c.in_cluster_credential = nil
+        c.api_key.delete('authorization')
+        c.api_key.delete('BearerToken')
+        c.api_key_prefix.delete('BearerToken')
         if user['exec']
           Kubernetes::ExecCredential.new(
             resolved_exec_command(user['exec']), ENV, exec_cluster_info(cluster, user)
@@ -104,15 +109,21 @@ module Kubernetes
     end
 
     # Cluster information for KUBERNETES_EXEC_INFO, only provided when the
-    # kubeconfig exec spec opts in via provideClusterInfo.
+    # kubeconfig exec spec opts in via provideClusterInfo. Field names follow
+    # client-go's ExecCredentialSpec (camelCase on the wire).
     def exec_cluster_info(cluster, user)
       return nil unless user.dig('exec', 'provideClusterInfo')
 
-      {
+      cluster_info = {
         'server' => cluster['server'],
-        'insecureSkipTlsVerify' => cluster['insecure-skip-tls-verify'] ? true : false,
-        'certificateAuthorityData' => cluster['certificate-authority'] ? Base64.strict_encode64(File.read(cluster['certificate-authority'])) : nil
+        'insecureSkipTlsVerify' => cluster['insecure-skip-tls-verify'] ? true : false
       }
+      cluster_info['tlsServerName'] = cluster['tls-server-name'] if cluster['tls-server-name']
+      cluster_info['proxyURL'] = cluster['proxy-url'] if cluster['proxy-url']
+      if cluster['certificate-authority']
+        cluster_info['certificateAuthorityData'] = Base64.strict_encode64(File.read(cluster['certificate-authority']))
+      end
+      cluster_info
     end
   public
 

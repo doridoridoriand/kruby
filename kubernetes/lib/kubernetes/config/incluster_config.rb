@@ -85,6 +85,10 @@ module Kubernetes
       configuration.scheme = 'https'
       configuration.host = "#{host}:#{port}"
       configuration.ssl_ca_cert = ca_cert
+      # Providers are detached even when refresh is disabled so a reused
+      # configuration never keeps a stale provider attached.
+      configuration.in_cluster_credential = nil
+      configuration.exec_credential = nil
       return unless try_refresh_token
 
       # Refresh handling is scoped to this configuration instance: a
@@ -92,16 +96,17 @@ module Kubernetes
       # service-account token. ApiClient#build_request calls
       # #refresh_credentials before every request.
       configuration.in_cluster_credential = self
-      configuration.exec_credential = nil
     end
     # rubocop:enable Metrics/AbcSize
 
-    # Reloads the service-account token and applies it when the cached one
-    # expired. Called before every request via ApiClient#build_request.
+    # Reloads the service-account token when the cached one expired and
+    # applies the current token to the requesting configuration. The token is
+    # applied even when it was just refreshed by another configuration
+    # sharing this provider, so every attached client carries fresh
+    # credentials.
     def refresh_credentials(configuration)
-      return if token_expires_at > Time.now
+      load_token if token_expires_at <= Time.now
 
-      load_token
       apply_credentials(configuration)
     end
 

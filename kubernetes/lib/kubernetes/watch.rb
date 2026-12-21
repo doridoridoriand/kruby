@@ -74,6 +74,7 @@ module Kubernetes
         end
 
         response = request.run
+        @client.notify_response_status(response)
         reconnect_reason = reconnect_reason(response, reconnect_requested)
         return response unless reconnect_reason
         raise_terminal_watch_error(response, reconnect_reason) if reconnect_attempts >= MAX_RECONNECT_ATTEMPTS

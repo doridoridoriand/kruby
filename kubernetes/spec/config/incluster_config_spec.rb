@@ -87,6 +87,40 @@ describe Kubernetes::InClusterConfig do
       expect(incluster_config.token_expires_at).to be > old_expired_at
     end
 
+    it 'detaches providers even when token refresh is disabled' do
+      actual = Kubernetes::Configuration.new
+      actual.exec_credential = Object.new
+      actual.in_cluster_credential = Object.new
+
+      incluster_config.configure(actual, try_refresh_token: false)
+
+      expect(actual.exec_credential).to be_nil
+      expect(actual.in_cluster_credential).to be_nil
+      expect(actual.api_key['authorization']).to eq('Bearer token1')
+      expect(actual.api_key['BearerToken']).to eq('Bearer token1')
+    end
+
+    it 'applies the shared token to every configuration using the provider' do
+      first = Kubernetes::Configuration.new
+      second = Kubernetes::Configuration.new
+      incluster_config.configure(first)
+      incluster_config.configure(second)
+
+      incluster_config.instance_variable_set(
+        :@token_file,
+        Kubernetes::Testing.file_fixture('tokens/token2').to_s
+      )
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      Kubernetes::ApiClient.new(first).build_request(:GET, '/api/v1/pods', auth_names: ['BearerToken'])
+
+      expect(first.api_key['BearerToken']).to eq('Bearer token2')
+      expect(second.api_key['BearerToken']).to eq('Bearer token1')
+
+      Kubernetes::ApiClient.new(second).build_request(:GET, '/api/v1/pods', auth_names: ['BearerToken'])
+
+      expect(second.api_key['BearerToken']).to eq('Bearer token2')
+    end
+
     it 'does not leak the service-account token into unrelated configurations' do
       incluster = Kubernetes::Configuration.new
       incluster_config.configure(incluster)

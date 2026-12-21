@@ -38,6 +38,10 @@ RSpec.describe Kubernetes::Watch do
   let(:client) { instance_double(Kubernetes::ApiClient) }
   let(:watch) { described_class.new(client) }
 
+  before do
+    allow(client).to receive(:notify_response_status)
+  end
+
   it "reconnects after a transport failure using the latest resourceVersion" do
     request_one = FakeWatchRequest.new(
       chunks: ["{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"resourceVersion\":\"10\"}}}\n"],

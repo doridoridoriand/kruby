@@ -267,6 +267,44 @@ RSpec.describe Kubernetes::ExecCredential do
       expect(info["spec"]).to eq("interactive" => false, "cluster" => { "server" => "https://example.invalid" })
     end
 
+    it "applies a refreshed credential when #credential is called directly" do
+      expired = (Time.now - 60).utc.iso8601
+      plugin = token_plugin("cred-apply", "tok-1")
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+
+      provider.handle_unauthorized
+      provider.credential
+
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
+    end
+
+    it "retains the superseded certificate pair for one refresh cycle" do
+      expired = (Time.now - 60).utc.iso8601
+      counter = File.join(tmpdir, "cert-rotation-count")
+      plugin = write_plugin("cert-rotation", <<~SCRIPT)
+        #!/bin/sh
+        n=$(cat #{counter} 2>/dev/null || echo 0)
+        n=$(( n + 1 ))
+        echo "$n" > #{counter}
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","clientCertificateData":"CERT-'"$n"'","clientKeyData":"KEY-'"$n"'"}}'
+      SCRIPT
+      provider = described_class.new(spec_for(plugin))
+      provider.configure(configuration)
+      first_cert = configuration.cert_file
+
+      provider.refresh_if_needed!
+      second_cert = configuration.cert_file
+      expect(File.read(second_cert)).to eq("CERT-2")
+      expect(File.exist?(first_cert)).to be(true) # one refresh cycle of grace
+
+      provider.refresh_if_needed!
+
+      expect(File.read(configuration.cert_file)).to eq("CERT-3")
+      expect(File.exist?(first_cert)).to be(false)
+      expect(File.exist?(second_cert)).to be(true)
+    end
+
     it "propagates plugin failures during refresh" do
       expired = (Time.now - 60).utc.iso8601
       ran_once = File.join(tmpdir, "ran-once")
@@ -328,11 +366,16 @@ RSpec.describe Kubernetes::ExecCredential do
 
       provider.refresh_if_needed!
 
-      expect(File.exist?(old_cert)).to be(false)
-      expect(File.exist?(old_key)).to be(false)
       expect(configuration.cert_file).to be_nil
       expect(configuration.key_file).to be_nil
       expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
+      # The superseded pair survives one refresh cycle for in-flight requests.
+      expect(File.exist?(old_cert)).to be(true)
+
+      provider.refresh_if_needed!
+
+      expect(File.exist?(old_cert)).to be(false)
+      expect(File.exist?(old_key)).to be(false)
     end
 
     it "preserves static kubeconfig certificates when the plugin only provides a token" do
@@ -368,6 +411,57 @@ RSpec.describe Kubernetes::ExecCredential do
       provider.refresh_if_needed!
 
       expect(configuration.api_key["BearerToken"]).to eq("Bearer run-2")
+      expect(File.read(counter).to_i).to eq(2)
+    end
+  end
+
+  describe "ApiClient response hooks" do
+    FakeStatus = Struct.new(:code)
+
+    it "invalidates the exec credential provider when a request completes with 401" do
+      provider = instance_double(Kubernetes::ExecCredential)
+      expect(provider).to receive(:handle_unauthorized)
+      configuration.exec_credential = provider
+      client = Kubernetes::ApiClient.new(configuration)
+
+      client.notify_response_status(FakeStatus.new(401))
+    end
+
+    it "does not invalidate the provider for other status codes" do
+      provider = instance_double(Kubernetes::ExecCredential)
+      expect(provider).not_to receive(:handle_unauthorized)
+      configuration.exec_credential = provider
+      client = Kubernetes::ApiClient.new(configuration)
+
+      client.notify_response_status(FakeStatus.new(500))
+    end
+
+    it "re-executes the plugin on the next request after a 401 response" do
+      counter = File.join(tmpdir, "runs-call-401")
+      plugin = write_plugin("call-401", <<~SCRIPT)
+        #!/bin/sh
+        n=$(cat #{counter} 2>/dev/null || echo 0)
+        n=$(( n + 1 ))
+        echo "$n" > #{counter}
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"run-'"$n"'"}}'
+      SCRIPT
+      described_class.new(spec_for(plugin)).configure(configuration)
+      configuration.scheme = "http"
+      configuration.host = "k8s.example.com:8080"
+      client = Kubernetes::ApiClient.new(configuration)
+
+      stub_request(:get, "http://k8s.example.com:8080/api/v1/pods")
+        .to_return(status: 401, body: { kind: "Status", code: 401 }.to_json,
+                  headers: { "Content-Type" => "application/json" })
+      expect do
+        client.call_api(:GET, "/api/v1/pods", auth_names: ["BearerToken"])
+      end.to raise_error(Kubernetes::ApiError)
+      expect(File.read(counter).to_i).to eq(1)
+
+      stub_request(:get, "http://k8s.example.com:8080/api/v1/pods")
+        .to_return(status: 200, body: "{}", headers: { "Content-Type" => "application/json" })
+      client.call_api(:GET, "/api/v1/pods", auth_names: ["BearerToken"])
+
       expect(File.read(counter).to_i).to eq(2)
     end
   end

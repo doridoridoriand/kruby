@@ -65,6 +65,7 @@ module Kubernetes
       loop do
         request = build_request(http_method, path, opts)
         response = request.run
+        notify_response_status(response)
 
         if @config.debugging
           @config.logger.debug "HTTP response body ~BEGIN~\n#{response.body}\n~END~\n"
@@ -87,10 +88,6 @@ module Kubernetes
             fail ApiError.new(:code => 0,
                               :message => response.return_message)
           else
-            # Let an attached exec credential provider drop its cached token
-            # so the NEXT request re-executes the plugin after a 401.
-            @config.exec_credential&.handle_unauthorized if response.code.to_i == 401
-
             fail ApiError.new(:code => response.code,
                               :response_headers => response.headers,
                               :response_body => response.body),
@@ -164,6 +161,15 @@ module Kubernetes
       @config&.exec_credential&.refresh_if_needed!
     end
     private :refresh_credentials
+
+    # Lets credential providers attached to the configuration react to a
+    # completed response. Called by ApiClient#call_api and Watch#connect, so
+    # both the retrying and the non-retrying request paths handle 401 the
+    # same way: an exec credential provider drops its cached credential and
+    # the next request re-executes the plugin. Internal use.
+    def notify_response_status(response)
+      @config&.exec_credential&.handle_unauthorized if response.code.to_i == 401
+    end
 
     # Builds the HTTP request body
     #
