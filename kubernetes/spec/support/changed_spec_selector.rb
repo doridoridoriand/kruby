@@ -35,7 +35,7 @@ module SpecSupport
       "kubernetes/lib/kubernetes/loader.rb" => %w[spec/loader_spec.rb],
       "kubernetes/lib/kubernetes/utils.rb" => %w[spec/utils_spec.rb],
       "kubernetes/lib/kubernetes/version.rb" => %w[spec/version_spec.rb spec/version_api_spec.rb],
-      "kubernetes/lib/kubernetes/watch.rb" => %w[spec/watch_spec.rb],
+      "kubernetes/lib/kubernetes/watch.rb" => %w[spec/watch_spec.rb spec/watch_stream_spec.rb spec/watch_edge_cases_spec.rb],
       "kubernetes/lib/kubernetes/release/changelog.rb" => %w[spec/release/changelog_spec.rb],
       "kubernetes/lib/kubernetes/release/publish_guard.rb" => %w[
         spec/release/publish_guard_spec.rb

@@ -19,14 +19,25 @@ config = Kubernetes::Configuration.default_config
 Kubernetes.load_kube_config(ENV["KUBECONFIG"], client_configuration: config)
 client = Kubernetes::ApiClient.new(config)
 
+core_api = Kubernetes::CoreV1Api.new(client)
 watch = Kubernetes::Watch.new(client)
-watch_timeout_seconds = [Integer(ENV.fetch("WATCH_TIMEOUT_SECONDS", "10")), 1].max
 
 Signal.trap("INT") { exit!(0) }
 Signal.trap("TERM") { exit!(0) }
 
-puts "Watching namespaces for #{watch_timeout_seconds} seconds..."
+puts "Watching pods in the default namespace. Press Ctrl+C to stop."
 
-watch.connect("/api/v1/namespaces?timeoutSeconds=#{watch_timeout_seconds}") do |obj|
-  pp obj
+# Watch a resource through a generated list operation: the resource path,
+# query parameters (label selectors etc.) and bookmarks are handled for you.
+# - resume: true (default) reconnects from the last resourceVersion on any
+#   connection loss, including BOOKMARK events.
+# - deserialize: true builds the item model (V1Pod) for each event.
+watch.stream(core_api, :list_namespaced_pod, "default", deserialize: true) do |event|
+  puts "#{event['type']} #{event['object'].metadata.name}"
 end
+
+# For advanced cases the raw-path API is still available:
+#
+#   watch.connect("/api/v1/namespaces?timeoutSeconds=10") do |obj|
+#     pp obj
+#   end

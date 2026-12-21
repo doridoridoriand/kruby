@@ -50,7 +50,7 @@ They complement the generated API and model reference under `kubernetes/docs/`.
 | --- | --- | --- |
 | [`events`](events/events.rb) | `EventsV1Api`, `CoreV1Api` | Read cluster events |
 | [`logs`](logs/logs.rb) | `LogsApi`, `CoreV1Api` | Fetch logs, tail logs, and handle cleanup |
-| [`watch`](watch/watch.rb) | `Kubernetes::Watch` | Stream namespace changes |
+| [`watch`](watch/watch.rb) | `Kubernetes::Watch` | Stream pods via generated list operations (`Watch#stream`) with auto-resume and typed events |
 | [`multi-watch`](multi-watch/multi-watch.rb) | `Kubernetes::Watch` | Watch pods, services, and events concurrently |
 
 ## Advanced APIs
