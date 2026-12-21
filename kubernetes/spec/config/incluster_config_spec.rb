@@ -49,6 +49,7 @@ describe Kubernetes::InClusterConfig do
         c.host = 'localhost:443'
         c.ssl_ca_cert = Kubernetes::Testing.file_fixture('certs/ca.crt').to_s
         c.api_key['authorization'] = 'Bearer token1'
+        c.api_key['BearerToken'] = 'Bearer token1'
       end
       actual = Kubernetes::Configuration.new
 
@@ -64,7 +65,25 @@ describe Kubernetes::InClusterConfig do
       actual.api_key_with_prefix('authorization')
 
       expected.api_key['authorization'] = 'Bearer token2'
+      expected.api_key['BearerToken'] = 'Bearer token2'
       expect(actual).to be_same_configuration_as(expected)
+      expect(incluster_config.token_expires_at).to be > old_expired_at
+    end
+
+    it 'refreshes the token when the canonical BearerToken key is read' do
+      actual = Kubernetes::Configuration.new
+      incluster_config.configure(actual)
+
+      old_expired_at = incluster_config.token_expires_at
+      incluster_config.instance_variable_set(
+        :@token_file,
+        Kubernetes::Testing.file_fixture('tokens/token2').to_s
+      )
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      actual.api_key_with_prefix('BearerToken')
+
+      expect(actual.api_key['BearerToken']).to eq('Bearer token2')
+      expect(actual.api_key['authorization']).to eq('Bearer token2')
       expect(incluster_config.token_expires_at).to be > old_expired_at
     end
   end

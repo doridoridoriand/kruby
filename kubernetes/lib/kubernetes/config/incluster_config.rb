@@ -81,7 +81,7 @@ module Kubernetes
     def configure(configuration, try_refresh_token: true)
       validate
       load_token
-      configuration.api_key['authorization'] = "Bearer #{token}"
+      apply_credentials(configuration)
       configuration.scheme = 'https'
       configuration.host = "#{host}:#{port}"
       configuration.ssl_ca_cert = ca_cert
@@ -92,9 +92,11 @@ module Kubernetes
         # rubocop:disable Metrics/LineLength
         def api_key_with_prefix(identifier, param_alias = nil)
           in_cluster_config = self.class.instance_variable_get(:@in_cluster_config)
-          if identifier == 'authorization' && @api_key.key?(identifier) && in_cluster_config.token_expires_at <= Time.now
+          if in_cluster_config && (identifier == 'BearerToken' || identifier == 'authorization') &&
+             @api_key.key?('authorization') && in_cluster_config.token_expires_at <= Time.now
             in_cluster_config.load_token
-            @api_key[identifier] = 'Bearer ' + in_cluster_config.token
+            @api_key['authorization'] = 'Bearer ' + in_cluster_config.token
+            @api_key['BearerToken'] = 'Bearer ' + in_cluster_config.token
           end
           super identifier, param_alias
         end
@@ -102,5 +104,13 @@ module Kubernetes
       end)
     end
     # rubocop:enable Metrics/AbcSize
+
+    private
+
+    def apply_credentials(configuration)
+      header_value = "Bearer #{token}"
+      configuration.api_key['authorization'] = header_value
+      configuration.api_key['BearerToken'] = header_value
+    end
   end
 end

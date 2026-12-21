@@ -20,6 +20,7 @@ require 'uri'
 require 'kubernetes/api_client'
 require 'kubernetes/configuration'
 require 'kubernetes/config/error'
+require 'kubernetes/config/exec_credential'
 require 'kubernetes/utils'
 
 module Kubernetes
@@ -29,6 +30,7 @@ module Kubernetes
   class KubeConfig
     KUBE_CONFIG_DEFAULT_LOCATION = File.expand_path('~/.kube/config')
     AUTH_KEY = 'authorization'.freeze
+    BEARER_TOKEN_KEY = 'BearerToken'.freeze
 
     class << self
       def list_context_names(config_file = KUBE_CONFIG_DEFAULT_LOCATION)
@@ -70,7 +72,16 @@ module Kubernetes
       cluster = context['cluster'] || {}
 
       configuration.tap do |c|
-        c.api_key[AUTH_KEY] = user[AUTH_KEY] if user[AUTH_KEY]
+        if user['exec']
+          exec_credential = Kubernetes::ExecCredential.new(user['exec'])
+          exec_credential.configure(c)
+        else
+          header_value = user[AUTH_KEY]
+          if header_value
+            c.api_key[AUTH_KEY] = header_value
+            c.api_key[BEARER_TOKEN_KEY] = header_value
+          end
+        end
 
         init_server(cluster, user, c)
       end

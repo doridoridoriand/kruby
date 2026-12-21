@@ -47,6 +47,7 @@ describe Kubernetes do
         c.host = 'localhost:443'
         c.ssl_ca_cert = Kubernetes::Testing.file_fixture('certs/ca.crt').to_s
         c.api_key['authorization'] = 'Bearer token1'
+        c.api_key['BearerToken'] = 'Bearer token1'
       end
       actual = Kubernetes::Configuration.new
 

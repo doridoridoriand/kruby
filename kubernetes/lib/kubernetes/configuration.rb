@@ -96,6 +96,11 @@ module Kubernetes
     #   { max_retries: 4, base_interval_seconds: 1.0, retry_statuses: [429, 500, 501, 502, 503] }
     attr_accessor :retry_configuration
 
+    # Optional exec credential provider (Kubernetes::ExecCredential) attached
+    # by kubeconfig loading; refreshed before requests when its credential
+    # expired. Internal use.
+    attr_accessor :exec_credential
+
     # Set this to false to skip client side validation in the operation.
     # Default to true.
     # @return [true, false]
@@ -246,7 +251,7 @@ module Kubernetes
             type: 'api_key',
             in: 'header',
             key: 'authorization',
-            value: api_key_with_prefix('BearerToken')
+            value: api_key_with_prefix('BearerToken') || @api_key['authorization']
           },
       }
     end

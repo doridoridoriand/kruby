@@ -105,6 +105,7 @@ describe Kubernetes::KubeConfig do
           c.host = 'test-host:443'
           c.ssl_ca_cert = Kubernetes::Testing.file_fixture('certs/ca.crt').to_s
           c.api_key['authorization'] = "Bearer #{TEST_DATA_BASE64}"
+          c.api_key['BearerToken'] = "Bearer #{TEST_DATA_BASE64}"
         end
         actual = Kubernetes::Configuration.new
 
@@ -285,6 +286,7 @@ describe Kubernetes::KubeConfig do
               c.cert_file = File.expand_path('..', config_dir) + '/certs/client.crt'
               c.key_file = File.expand_path('..', config_dir) + '/certs/client.key'
               c.api_key[Kubernetes::KubeConfig::AUTH_KEY] = 'Bearer token1'
+              c.api_key[Kubernetes::KubeConfig::BEARER_TOKEN_KEY] = 'Bearer token1'
             end
             actual = Kubernetes::Configuration.new
             relative_kube_config.configure(actual, 'context_relative')

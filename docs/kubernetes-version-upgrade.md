@@ -61,6 +61,15 @@ cp kubernetes/src/kubernetes/config/kube_config.rb kubernetes/lib/kubernetes/con
 cp kubernetes/src/kubernetes/utils.rb kubernetes/lib/kubernetes/utils.rb
 ```
 
+Additional hand-maintained files carry fork-specific behavior (retry handling, exec credential plugins, patch Content-Type selection, watch reconnect logic). Regeneration may overwrite them; diff against the current `master` and re-apply before committing:
+
+- `kubernetes/lib/kubernetes/api_client.rb`
+- `kubernetes/lib/kubernetes/configuration.rb`
+- `kubernetes/lib/kubernetes/watch.rb` (the copy in `kubernetes/src/kubernetes/watch.rb` is stale; `lib` is authoritative)
+- `kubernetes/lib/kubernetes/loader.rb`
+
+Files under `kubernetes/lib/kubernetes/config/` are protected by `.openapi-generator-ignore` (for example `exec_credential.rb`), so generation does not touch them.
+
 Confirm `kubernetes/lib/kubernetes.rb` still requires utils:
 
 ```bash
