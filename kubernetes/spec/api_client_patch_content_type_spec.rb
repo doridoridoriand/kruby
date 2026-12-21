@@ -107,6 +107,21 @@ RSpec.describe Kubernetes::ApiClient, "patch Content-Type selection" do
       expect(request.options[:headers]["Content-Type"]).to eq("application/json-patch+json")
     end
 
+    it "treats a JSON patch string with leading whitespace as a JSON patch document" do
+      request = api_client.build_request(
+        :patch,
+        "/api/v1/namespaces/default/pods/nginx",
+        header_params: {
+          "Accept" => "application/json",
+          "Content-Type" => api_client.select_header_content_type(typed_patch_content_types)
+        },
+        body: "\n  [{\"op\":\"remove\",\"path\":\"/metadata/labels/x\"}]",
+        auth_names: ["BearerToken"]
+      )
+
+      expect(request.options[:headers]["Content-Type"]).to eq("application/json-patch+json")
+    end
+
     it "leaves non-patch requests untouched" do
       opts = {
         header_params: { "Content-Type" => "application/json" },

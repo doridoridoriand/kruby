@@ -75,11 +75,16 @@ api.patch_namespaced_pod('nginx', 'default', [
   { 'op' => 'replace', 'path' => '/spec/restartPolicy', 'value' => 'Always' }
 ])
 
-# Server-side apply
+# Server-side apply (requires apiVersion and kind, sent as YAML)
 api.patch_namespaced_pod(
   'nginx',
   'default',
-  { 'spec' => { 'containers' => [{ 'name' => 'nginx', 'image' => 'nginx:1.16' }] } },
+  {
+    'apiVersion' => 'v1',
+    'kind' => 'Pod',
+    'metadata' => { 'name' => 'nginx', 'namespace' => 'default' },
+    'spec' => { 'containers' => [{ 'name' => 'nginx', 'image' => 'nginx:1.16' }] }
+  },
   field_manager: 'my-app',
   content_type: 'application/apply-patch+yaml'
 )

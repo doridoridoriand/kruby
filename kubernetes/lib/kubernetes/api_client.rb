@@ -416,12 +416,13 @@ module Kubernetes
     # body, so a JSON patch document (always a top-level array) would
     # otherwise be sent as a merge patch. Merge and strategic merge bodies
     # are always objects, so a serialized array safely identifies a JSON
-    # patch document.
+    # patch document. Leading whitespace is ignored because String bodies
+    # pass through #object_to_http_body unchanged.
     def reconcile_patch_content_type!(header_params, opts)
       content_type = header_params['Content-Type']
       return unless content_type == 'application/merge-patch+json' ||
                     content_type == 'application/strategic-merge-patch+json'
-      return unless opts[:body].is_a?(String) && opts[:body].start_with?('[')
+      return unless opts[:body].is_a?(String) && opts[:body] =~ /\A\s*\[/
 
       header_params['Content-Type'] = 'application/json-patch+json'
     end
