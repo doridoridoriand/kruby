@@ -24,11 +24,8 @@ module Kubernetes
   # Executes the kubeconfig `exec` credential plugin and exposes its
   # ExecCredential status (bearer token or client certificate pair).
   #
-  # The plugin binary comes from the kubeconfig, which is user-controlled the
-  # same way kubectl treats it. The first execution is announced through the
-  # configuration logger so embedding processes can observe it, and
-  # `interactiveMode: Always` is rejected because this client cannot provide
-  # a TTY.
+  # Only the caller can authorize the command and its subsequent refreshes.
+  # The kubeconfig controls the executable, arguments and environment.
   #
   # The provider only manages credentials it installed itself: when a refresh
   # stops returning a token (or a certificate pair), previously installed
@@ -80,10 +77,14 @@ module Kubernetes
 
     attr_reader :spec
 
-    def initialize(spec, env = ENV, cluster_info = nil)
+    def initialize(spec, env = ENV, cluster_info = nil, allow_exec: false)
+      unless allow_exec.equal?(true)
+        raise ConfigError, 'exec credential plugins are disabled by default. Pass allow_exec: true only for a trusted kubeconfig.'
+      end
+
       @spec = spec || {}
       @env = env
-      @cluster_info = cluster_info
+      @cluster_info = block_given? ? yield : cluster_info
       @configuration = nil
       @mutex = Mutex.new
       @status = nil

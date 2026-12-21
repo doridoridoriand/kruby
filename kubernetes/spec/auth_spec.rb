@@ -346,7 +346,7 @@ RSpec.describe "Authentication mechanisms" do
       kube_config_with_exec(
         "apiVersion" => "client.authentication.k8s.io/v1",
         "command" => plugin
-      ).configure(config, "c")
+      ).configure(config, "c", allow_exec: true)
 
       expect(config.api_key["BearerToken"]).to eq("Bearer kube-token")
       expect(config.api_key["authorization"]).to eq("Bearer kube-token")
@@ -365,7 +365,7 @@ RSpec.describe "Authentication mechanisms" do
       kube_config_with_exec(
         "apiVersion" => "client.authentication.k8s.io/v1",
         "command" => plugin
-      ).configure(config)
+      ).configure(config, allow_exec: true)
 
       request = Kubernetes::ApiClient.new(config).build_request(:get, "/api")
 
@@ -382,7 +382,7 @@ RSpec.describe "Authentication mechanisms" do
           "apiVersion" => "client.authentication.k8s.io/v1",
           "command" => "kruby-definitely-missing",
           "installHint" => "install it"
-        ).configure(config, "c")
+        ).configure(config, "c", allow_exec: true)
       end.to raise_error(Kubernetes::ConfigError, /installHint: install it/)
     end
   end

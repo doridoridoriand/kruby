@@ -43,10 +43,21 @@ RSpec.describe Kubernetes::ExecCredential do
     spec
   end
 
+  def trusted_provider(spec, *args)
+    described_class.new(spec, *args, allow_exec: true)
+  end
+
+  it "requires explicit permission even for a directly constructed provider" do
+    spec = spec_for(token_plugin("disabled", "tok-1")).merge("allow_exec" => true)
+    expect(Open3).not_to receive(:capture3)
+
+    expect { described_class.new(spec).credential }.to raise_error(Kubernetes::ConfigError, /allow_exec: true/)
+  end
+
   describe "#configure" do
     it "runs the plugin and installs a Bearer token on both auth keys" do
       plugin = token_plugin("token", "tok-1")
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
 
       provider.configure(configuration)
 
@@ -57,7 +68,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
     it "logs the plugin execution" do
       plugin = token_plugin("logged", "tok-1")
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
 
       provider.configure(configuration)
 
@@ -69,7 +80,7 @@ RSpec.describe Kubernetes::ExecCredential do
         #!/bin/sh
         echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"clientCertificateData":"CERT-PEM","clientKeyData":"KEY-PEM"}}'
       SCRIPT
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
 
       provider.configure(configuration)
 
@@ -81,7 +92,7 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "raises a ConfigError when the plugin is missing and includes installHint" do
-      provider = described_class.new(
+      provider = trusted_provider(
         "apiVersion" => "client.authentication.k8s.io/v1",
         "command" => "kruby-definitely-missing-plugin",
         "installHint" => "install kruby-definitely-missing-plugin"
@@ -93,7 +104,7 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "raises a ConfigError for unsupported apiVersion" do
-      provider = described_class.new("apiVersion" => "client.authentication.k8s.io/v2", "command" => "/bin/true")
+      provider = trusted_provider("apiVersion" => "client.authentication.k8s.io/v2", "command" => "/bin/true")
 
       expect do
         provider.configure(configuration)
@@ -102,7 +113,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
     it "raises a ConfigError when interactiveMode is Always" do
       plugin = write_plugin("interactive", "#!/bin/sh\necho '{}'")
-      provider = described_class.new(spec_for(plugin, interactive: "Always"))
+      provider = trusted_provider(spec_for(plugin, interactive: "Always"))
 
       expect do
         provider.configure(configuration)
@@ -111,7 +122,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
     it "raises a ConfigError when the plugin returns no credential" do
       plugin = write_plugin("empty", "#!/bin/sh\necho '{}'")
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
 
       expect do
         provider.configure(configuration)
@@ -120,7 +131,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
     it "raises a ConfigError with stderr when the plugin exits non-zero" do
       plugin = write_plugin("failing", "#!/bin/sh\necho 'boom' >&2; exit 3")
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
 
       expect do
         provider.configure(configuration)
@@ -129,7 +140,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
     it "raises a ConfigError when the plugin emits invalid JSON" do
       plugin = write_plugin("garbage", "#!/bin/sh\necho 'not-json'")
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
 
       expect do
         provider.configure(configuration)
@@ -147,7 +158,7 @@ RSpec.describe Kubernetes::ExecCredential do
       spec = spec_for(plugin, env: [{ "name" => "KUBECFG_ENV", "value" => "env-value" }])
 
       begin
-        described_class.new(spec).configure(configuration)
+        trusted_provider(spec).configure(configuration)
       ensure
         ENV.delete("KRUBY_EXEC_CREDENTIAL_SPEC_PARENT")
       end
@@ -177,7 +188,7 @@ RSpec.describe Kubernetes::ExecCredential do
       marker_a = File.join(tmpdir, "marker-a")
       marker_b = File.join(tmpdir, "marker-b")
       plugin = counting_plugin("counter", marker_a, marker_b)
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
 
       expect(provider.credential["token"]).to eq("tok-1")
@@ -191,7 +202,7 @@ RSpec.describe Kubernetes::ExecCredential do
       marker_a = File.join(tmpdir, "marker-a2")
       marker_b = File.join(tmpdir, "marker-b2")
       plugin = counting_plugin("expired", marker_a, marker_b, expiry: expired)
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
       expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
 
@@ -206,7 +217,7 @@ RSpec.describe Kubernetes::ExecCredential do
       marker_a = File.join(tmpdir, "marker-a3")
       marker_b = File.join(tmpdir, "marker-b3")
       plugin = counting_plugin("hook", marker_a, marker_b, expiry: expired)
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
 
       Kubernetes::ApiClient.new(configuration).build_request(:GET, "/api/v1/pods", auth_names: ["BearerToken"])
@@ -219,7 +230,7 @@ RSpec.describe Kubernetes::ExecCredential do
       marker_a = File.join(tmpdir, "marker-a4")
       marker_b = File.join(tmpdir, "marker-b4")
       plugin = counting_plugin("hook-noauth", marker_a, marker_b, expiry: expired)
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
 
       Kubernetes::ApiClient.new(configuration).build_request(:GET, "/api/v1/pods")
@@ -231,7 +242,7 @@ RSpec.describe Kubernetes::ExecCredential do
     it "converts non-executable plugin launch failures into ConfigError" do
       plugin = token_plugin("not-executable", "tok-1")
       FileUtils.chmod(0o644, plugin)
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
 
       expect do
         provider.configure(configuration)
@@ -245,7 +256,7 @@ RSpec.describe Kubernetes::ExecCredential do
         echo "$KUBERNETES_EXEC_INFO" > #{info_path}
         echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"tok-1"}}'
       SCRIPT
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
 
       info = JSON.parse(File.read(info_path))
@@ -263,7 +274,7 @@ RSpec.describe Kubernetes::ExecCredential do
       SCRIPT
       spec = spec_for(plugin)
       spec["provideClusterInfo"] = true
-      described_class.new(spec, ENV, { "server" => "https://example.invalid" }).configure(configuration)
+      trusted_provider(spec, ENV, { "server" => "https://example.invalid" }).configure(configuration)
 
       info = JSON.parse(File.read(info_path))
       expect(info["spec"]).to eq("interactive" => false, "cluster" => { "server" => "https://example.invalid" })
@@ -271,7 +282,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
     it "applies a refreshed credential when #credential is called directly" do
       plugin = token_plugin("cred-apply", "tok-1")
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
 
       token_plugin("cred-apply", "tok-2")
@@ -289,7 +300,7 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "keeps each queued request's pair across refreshes until the last request completes" do
-      provider = described_class.new(spec_for(certificate_plugin(1)))
+      provider = trusted_provider(spec_for(certificate_plugin(1)))
       provider.configure(configuration)
       client = Kubernetes::ApiClient.new(configuration)
       first = client.build_request(:get, "/first")
@@ -330,12 +341,12 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "keeps pending files alive when the configuration switches to a different provider" do
-      described_class.new(spec_for(certificate_plugin(1))).configure(configuration)
+      trusted_provider(spec_for(certificate_plugin(1))).configure(configuration)
       client = Kubernetes::ApiClient.new(configuration)
       pending = client.build_request(:get, "/api")
       paths = pending.options.values_at(:sslcert, :sslkey)
 
-      replacement = described_class.new(spec_for(token_plugin("replacement", "new")))
+      replacement = trusted_provider(spec_for(token_plugin("replacement", "new")))
       replacement.configure(configuration)
       expect(configuration.api_key["BearerToken"]).to eq("Bearer new")
       expect(configuration.cert_file).to be_nil
@@ -349,7 +360,7 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "does not publish a partial refresh if creating the second file fails" do
-      provider = described_class.new(spec_for(certificate_plugin(1)))
+      provider = trusted_provider(spec_for(certificate_plugin(1)))
       provider.configure(configuration)
       original = [configuration.cert_file, configuration.key_file]
       certificate_plugin(2)
@@ -381,7 +392,7 @@ RSpec.describe Kubernetes::ExecCredential do
         touch #{ran_once}
         echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","token":"tok-1"}}'
       SCRIPT
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
 
       expect do
@@ -400,7 +411,7 @@ RSpec.describe Kubernetes::ExecCredential do
           echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","token":"tok-1"}}'
         fi
       SCRIPT
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
       expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
 
@@ -413,7 +424,7 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "retires a certificate pair when a token-only refresh replaces it" do
-      provider = described_class.new(spec_for(certificate_plugin(1)))
+      provider = trusted_provider(spec_for(certificate_plugin(1)))
       provider.configure(configuration)
       original = [configuration.cert_file, configuration.key_file]
 
@@ -435,7 +446,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
       token_plugin("static-keep", "tok-1")
       plugin = File.join(tmpdir, "static-keep")
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
 
       expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
@@ -452,7 +463,7 @@ RSpec.describe Kubernetes::ExecCredential do
         echo "$n" > #{counter}
         echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"run-'"$n"'"}}'
       SCRIPT
-      provider = described_class.new(spec_for(plugin))
+      provider = trusted_provider(spec_for(plugin))
       provider.configure(configuration)
       expect(configuration.api_key["BearerToken"]).to eq("Bearer run-1")
 
@@ -466,7 +477,7 @@ RSpec.describe Kubernetes::ExecCredential do
 
   describe "ApiClient response hooks" do
     let(:client) { Kubernetes::ApiClient.new(configuration) }
-    let(:provider) { described_class.new(spec_for(token_plugin("auth", "first"))) }
+    let(:provider) { trusted_provider(spec_for(token_plugin("auth", "first"))) }
 
     it "invalidates the credential on direct requests only for a 401" do
       provider.configure(configuration)
@@ -508,7 +519,7 @@ RSpec.describe Kubernetes::ExecCredential do
         echo "$n" > #{counter}
         echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"run-'"$n"'"}}'
       SCRIPT
-      described_class.new(spec_for(plugin)).configure(configuration)
+      trusted_provider(spec_for(plugin)).configure(configuration)
       configuration.scheme = "http"
       configuration.host = "k8s.example.com:8080"
       client = Kubernetes::ApiClient.new(configuration)

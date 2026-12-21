@@ -64,12 +64,20 @@ module Kubernetes
       end
     end
 
-    def configure(configuration, context_name = nil)
+    def configure(configuration, context_name = nil, allow_exec: false)
       context = context_name ? find_context(context_name) : current_context
       return unless context
 
       user = context['user'] || {}
       cluster = context['cluster'] || {}
+
+      # Check permission before reading plugin-specific cluster data or
+      # replacing credentials on a configuration that may already be in use.
+      if user['exec']
+        provider = ExecCredential.new(resolved_exec_command(user['exec']), allow_exec: allow_exec) do
+          exec_cluster_info(cluster, user)
+        end
+      end
 
       configuration.tap do |c|
         # Credentials are scoped to the configuration instance: switching
@@ -84,10 +92,8 @@ module Kubernetes
 
         # Apply static TLS settings before installing any exec certificates.
         init_server(cluster, user, c)
-        if user['exec']
-          Kubernetes::ExecCredential.new(
-            resolved_exec_command(user['exec']), ENV, exec_cluster_info(cluster, user)
-          ).configure(c)
+        if provider
+          provider.configure(c)
         elsif (header_value = user[AUTH_KEY])
           c.install_bearer_header!(header_value)
         end

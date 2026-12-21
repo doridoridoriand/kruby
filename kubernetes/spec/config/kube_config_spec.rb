@@ -332,7 +332,7 @@ describe Kubernetes::KubeConfig do
         YAML
         config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
 
-        Kubernetes::KubeConfig.new(config_file).configure(config, 'c')
+        Kubernetes::KubeConfig.new(config_file).configure(config, 'c', allow_exec: true)
 
         expect(config.api_key['BearerToken']).to eq('Bearer relative-token')
         expect(config.host).to eq('test-host:443')
@@ -408,7 +408,7 @@ describe Kubernetes::KubeConfig do
         YAML
         config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
 
-        Kubernetes::KubeConfig.new(config_file).configure(config, 'c')
+        Kubernetes::KubeConfig.new(config_file).configure(config, 'c', allow_exec: true)
 
         cluster = JSON.parse(File.read(info_path)).fetch('spec').fetch('cluster')
         expect(cluster).to include(
@@ -422,7 +422,7 @@ describe Kubernetes::KubeConfig do
 
         kube_config = Kubernetes::KubeConfig.new(config_file)
         kube_config.config['users'].first['user']['exec']['provideClusterInfo'] = false
-        kube_config.configure(config, 'c')
+        kube_config.configure(config, 'c', allow_exec: true)
         expect(JSON.parse(File.read(info_path)).fetch('spec')).not_to have_key('cluster')
       end
     end

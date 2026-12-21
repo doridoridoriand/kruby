@@ -13,6 +13,7 @@
 # limitations under the License.
 
 require 'spec_helper'
+require 'tmpdir'
 require 'config/matchers'
 require 'fixtures/config/kube_config_hash'
 require 'helpers/file_fixtures'
@@ -81,6 +82,79 @@ describe Kubernetes do
         client_configuration: actual
       )
       expect(actual).to be_same_configuration_as(expected)
+    end
+  end
+
+  describe 'kubeconfig exec permission' do
+    around do |example|
+      Dir.mktmpdir('kruby-exec-permission') do |dir|
+        @path = File.join(dir, 'config')
+        @marker = File.join(dir, 'runs')
+        plugin = File.join(dir, 'plugin')
+        File.write(plugin, <<~SCRIPT)
+          #!/bin/sh
+          echo run >> "#{@marker}"
+          echo '{"status":{"token":"approved"}}'
+        SCRIPT
+        File.chmod(0o700, plugin)
+        File.write(@path, <<~YAML)
+          clusters:
+          - name: cluster
+            cluster: {server: https://test-host:443}
+          contexts:
+          - name: test
+            context: {cluster: cluster, user: test}
+          current-context: test
+          users:
+          - name: test
+            user:
+              exec:
+                apiVersion: client.authentication.k8s.io/v1
+                command: ./plugin
+                allow_exec: true
+        YAML
+        example.run
+      end
+    end
+
+    let(:config) { Kubernetes::Configuration.new { |c| c.logger = nil } }
+
+    it 'rejects exec by default on every loader without running the command or changing the client' do
+      config.host = 'original'
+      config.install_bearer_header!('Bearer original')
+      expect(Open3).not_to receive(:capture3)
+
+      expect { Kubernetes.load_kube_config(@path, client_configuration: config) }
+        .to raise_error(Kubernetes::ConfigError, /allow_exec: true/)
+      expect { Kubernetes.new_client_from_config(@path) }
+        .to raise_error(Kubernetes::ConfigError, /allow_exec: true/)
+      expect { Kubernetes::Configuration.load_file_config(@path, config) }
+        .to raise_error(Kubernetes::ConfigError, /allow_exec: true/)
+      expect { Kubernetes::KubeConfig.new(@path).configure(config, allow_exec: 'false') }
+        .to raise_error(Kubernetes::ConfigError, /allow_exec: true/)
+
+      expect(File.exist?(@marker)).to be(false)
+      expect(config.host).to eq('original')
+      expect(config.api_key['BearerToken']).to eq('Bearer original')
+      expect(config.exec_credential).to be_nil
+    end
+
+    it 'authorizes refreshes for this load without granting permission to later loads' do
+      Kubernetes.load_kube_config(@path, client_configuration: config, allow_exec: true)
+      expect(config.api_key['BearerToken']).to eq('Bearer approved')
+      config.exec_credential.handle_unauthorized
+      Kubernetes::ApiClient.new(config).build_request(:get, '/api')
+      expect(File.readlines(@marker).size).to eq(2)
+
+      expect { Kubernetes.load_kube_config(@path, client_configuration: config) }
+        .to raise_error(Kubernetes::ConfigError, /allow_exec: true/)
+      expect(File.readlines(@marker).size).to eq(2)
+    end
+
+    it 'accepts explicit opt-in when creating a client' do
+      client = Kubernetes.new_client_from_config(@path, allow_exec: true)
+      expect(client.config.api_key['BearerToken']).to eq('Bearer approved')
+      expect(File.readlines(@marker).size).to eq(1)
     end
   end
 

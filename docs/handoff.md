@@ -2,46 +2,45 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-12-21 16:40:38 UTC
+生成時刻: 2026-12-21 17:26:59 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
 
-- `fix/172-exec-certificate-lifetime` 上の staged changes を引き継ぐための handoff スナップショットです。
+- `fix/172-exec-plugin-opt-in` 上の staged changes を引き継ぐための handoff スナップショットです。
 - issue / ticket / spec などの意図は自動取得できないため、必要ならこのファイルに追記してください。
 
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `158b0b6d70de2654f92780cec865b3855ad4b600` (`fix: hyphenated ExecCredential cluster fields and stable PEM paths`)
+- 基点の `HEAD`: `67e08666089e61bd8c872f72433085f97cdac4e2` (`fix: keep exec certificate pairs alive for outstanding requests`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
 
-- `docs/kubernetes-version-upgrade.md`: staged modification.
-- `kubernetes/lib/kubernetes/api_client.rb`: staged modification.
+- `DOCUMENTATION_JA.md`: staged modification.
+- `README.md`: staged modification.
+- `kubernetes/README.md`: staged modification.
 - `kubernetes/lib/kubernetes/config/exec_credential.rb`: staged modification.
-- `kubernetes/lib/kubernetes/config/incluster_config.rb`: staged modification.
 - `kubernetes/lib/kubernetes/config/kube_config.rb`: staged modification.
-- `kubernetes/lib/kubernetes/configuration.rb`: staged modification.
-- `kubernetes/lib/kubernetes/watch.rb`: staged modification.
+- `kubernetes/lib/kubernetes/utils.rb`: staged modification.
 - `kubernetes/spec/auth_spec.rb`: staged modification.
 - `kubernetes/spec/config/exec_credential_spec.rb`: staged modification.
 - `kubernetes/spec/config/kube_config_spec.rb`: staged modification.
-- `kubernetes/spec/watch_edge_cases_spec.rb`: staged modification.
+- `kubernetes/spec/utils_spec.rb`: staged modification.
 
 ## 4. Branch / Commit
 
-- Branch: `fix/172-exec-certificate-lifetime`
-- Base HEAD: `158b0b6d70de2654f92780cec865b3855ad4b600`
+- Branch: `fix/172-exec-plugin-opt-in`
+- Base HEAD: `67e08666089e61bd8c872f72433085f97cdac4e2`
 - Recent commits:
 
 ```text
+67e0866 fix: keep exec certificate pairs alive for outstanding requests
 158b0b6 fix: hyphenated ExecCredential cluster fields and stable PEM paths
 1092c19 Merge remote-tracking branch 'origin/master' into feature/exec-credential-plugin
 ee2e48b fix: default patch Content-Type to strategic merge patch (#163) (#171)
 079f60d fix: shared response hooks, context reuse hygiene, exec credential lifecycle
-e9af3ff fix: scope credential refresh per configuration and harden exec plugin handling
 ```
 
 ## 5. Commands Run
@@ -50,18 +49,17 @@ e9af3ff fix: scope credential refresh per configuration and harden exec plugin h
 - `git diff --cached --stat --no-renames -- . ':(exclude)docs/handoff.md'`: staged diff size summary.
 
 ```text
- docs/kubernetes-version-upgrade.md                 |  23 +--
- kubernetes/lib/kubernetes/api_client.rb            |  36 ++---
- .../lib/kubernetes/config/exec_credential.rb       | 167 +++++++++++++-------
- .../lib/kubernetes/config/incluster_config.rb      |   8 +-
- kubernetes/lib/kubernetes/config/kube_config.rb    |   9 +-
- kubernetes/lib/kubernetes/configuration.rb         |   9 +-
- kubernetes/lib/kubernetes/watch.rb                 |   1 -
- kubernetes/spec/auth_spec.rb                       |  20 +++
- kubernetes/spec/config/exec_credential_spec.rb     | 174 ++++++++++++++-------
- kubernetes/spec/config/kube_config_spec.rb         |  54 ++++---
- kubernetes/spec/watch_edge_cases_spec.rb           |   4 -
- 11 files changed, 309 insertions(+), 196 deletions(-)
+ DOCUMENTATION_JA.md                                | 10 +++
+ README.md                                          | 10 +++
+ kubernetes/README.md                               | 10 +++
+ .../lib/kubernetes/config/exec_credential.rb       | 15 +++--
+ kubernetes/lib/kubernetes/config/kube_config.rb    | 16 +++--
+ kubernetes/lib/kubernetes/utils.rb                 | 15 +++--
+ kubernetes/spec/auth_spec.rb                       |  6 +-
+ kubernetes/spec/config/exec_credential_spec.rb     | 69 +++++++++++---------
+ kubernetes/spec/config/kube_config_spec.rb         |  6 +-
+ kubernetes/spec/utils_spec.rb                      | 74 ++++++++++++++++++++++
+ 10 files changed, 180 insertions(+), 51 deletions(-)
 ```
 
 ## 6. Verification
