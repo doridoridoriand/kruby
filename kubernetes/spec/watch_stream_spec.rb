@@ -201,6 +201,27 @@ RSpec.describe Kubernetes::Watch, "#stream" do
     expect(query_of(captured[1])).not_to include("resourceVersion")
   end
 
+  it "prefers watch_resource_version and still clears the list operation's version after a reset" do
+    request_one = Fakes::FakeWatchRequest.new(
+      chunks: ["{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":410,\"message\":\"too old resource version\"}}\n"],
+      response: Fakes::FakeResponse.new(code: 200)
+    )
+    request_two = Fakes::FakeWatchRequest.new(
+      chunks: [pod_event("ADDED", "nginx", "10")],
+      response: Fakes::FakeResponse.new(code: 200)
+    )
+    captured = stub_watch_requests(request_one, request_two)
+
+    expect do
+      watch.stream(core_api, :list_namespaced_pod, "default", resource_version: "7", watch_resource_version: "42") do |_event|
+        raise "stop-stream"
+      end
+    end.to raise_error("stop-stream")
+
+    expect(query_of(captured[0])["resourceVersion"]).to eq("42")
+    expect(query_of(captured[1])).not_to include("resourceVersion")
+  end
+
   it "probes a duplicate API instance and leaves the caller's api_client untouched" do
     original_client = core_api.api_client
     stub_watch_requests(

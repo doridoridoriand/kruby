@@ -193,8 +193,11 @@ module Kubernetes
       query[:allowWatchBookmarks] = true unless query.key?(:allowWatchBookmarks)
       # The initial resourceVersion is passed only through connect's argument
       # so a 410 reset can clear it; leaving it embedded in the URL would
-      # request the same expired version on every reset.
-      initial_resource_version = watch_resource_version || query.delete(:'resourceVersion')
+      # request the same expired version on every reset. The delete runs
+      # unconditionally before the override so a list operation's
+      # resource_version kwarg can never linger next to watch_resource_version.
+      initial_resource_version = query.delete(:'resourceVersion')
+      initial_resource_version = watch_resource_version if watch_resource_version
 
       connect(build_watch_url(plan.path, query), initial_resource_version, resume: resume) do |event|
         block.call(present_event(event, plan, deserialize: deserialize))
