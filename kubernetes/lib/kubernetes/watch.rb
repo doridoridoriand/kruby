@@ -120,6 +120,7 @@ module Kubernetes
         end
 
         response = request.run
+        @client.notify_response_status(response)
         reason = reconnect_reason(response, reconnect_requested, resume: resume, error_events: error_events)
         return response unless reason
 
