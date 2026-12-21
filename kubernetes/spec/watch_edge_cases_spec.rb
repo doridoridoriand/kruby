@@ -25,11 +25,16 @@ RSpec.describe Kubernetes::Watch do
       @on_body = block
     end
 
+    def on_headers(&block)
+      @on_headers = block
+    end
+
     def on_complete(&block)
       @on_complete = block
     end
 
     def run
+      @on_headers.call(@response) if @on_headers
       @chunks.each { |chunk| @on_body.call(chunk) if @on_body }
       @on_complete.call(@response) if @on_complete
       @response
@@ -319,6 +324,132 @@ RSpec.describe Kubernetes::Watch do
 
       expect(response.code).to eq(200)
       expect(seen).to eq(%w[10])
+    end
+
+    it "does not dispatch error-response bodies as watch events and resumes" do
+      request_one = FakeWatchRequest.new(
+        chunks: ["{\"kind\":\"Status\",\"code\":503,\"message\":\"temporarily unavailable\"}\n"],
+        response: FakeResponse.new(success_value: false, timed_out_value: false, code: 503, return_message: nil,
+                                   status_message: "Service Unavailable")
+      )
+      request_two = FakeWatchRequest.new(
+        chunks: [event_chunk("ADDED", "42", "pod-1")],
+        response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
+      )
+      allow(client).to receive(:build_request).and_return(request_one, request_two)
+      expect(watch).to receive(:sleep).with(1.0).ordered
+
+      events = []
+      expect do
+        watch.connect("/api/v1/pods", "40", resume: true) do |_event|
+          raise "stop-watch"
+        end
+      end.to raise_error("stop-watch")
+
+      expect(events).to eq([])
+    end
+
+    it "honors the Retry-After header as a lower bound for the reconnect delay" do
+      request_one = FakeWatchRequest.new(
+        chunks: [],
+        response: FakeResponse.new(success_value: false, timed_out_value: false, code: 429, return_message: nil,
+                                          status_message: "Too Many Requests", headers: { "Retry-After" => "30" })
+      )
+      request_two = FakeWatchRequest.new(
+        chunks: [event_chunk("ADDED", "42", "pod-1")],
+        response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
+      )
+      allow(client).to receive(:build_request).and_return(request_one, request_two)
+      expect(watch).to receive(:sleep).with(30).ordered
+
+      expect do
+        watch.connect("/api/v1/pods", "40", resume: true) { |_event| raise "stop-watch" }
+      end.to raise_error("stop-watch")
+    end
+
+    it "honors Retry-After seconds from the Status body" do
+      request_one = FakeWatchRequest.new(
+        chunks: [],
+        response: FakeResponse.new(success_value: false, timed_out_value: false, code: 503, return_message: nil,
+                                          status_message: "Service Unavailable",
+                                          body: "{\"kind\":\"Status\",\"details\":{\"retryAfterSeconds\":17}}")
+      )
+      request_two = FakeWatchRequest.new(
+        chunks: [event_chunk("ADDED", "42", "pod-1")],
+        response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
+      )
+      allow(client).to receive(:build_request).and_return(request_one, request_two)
+      expect(watch).to receive(:sleep).with(17).ordered
+
+      expect do
+        watch.connect("/api/v1/pods", "40", resume: true) { |_event| raise "stop-watch" }
+      end.to raise_error("stop-watch")
+    end
+
+    it "treats retryable ERROR events as server errors that consume the failure budget" do
+      error_500_chunk = "{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":500,\"message\":\"watch error\"}}\n"
+      allow(client).to receive(:build_request).and_return(
+        FakeWatchRequest.new(chunks: [error_500_chunk], response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)),
+        FakeWatchRequest.new(chunks: [error_500_chunk], response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)),
+        FakeWatchRequest.new(chunks: [error_500_chunk], response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)),
+        FakeWatchRequest.new(chunks: [error_500_chunk], response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil))
+      )
+      expect(watch).to receive(:sleep).with(1.0).ordered
+      expect(watch).to receive(:sleep).with(2.0).ordered
+      expect(watch).to receive(:sleep).with(4.0).ordered
+
+      expect do
+        watch.connect("/api/v1/pods", nil, resume: true) { |_event| nil }
+      end.to raise_error(Kubernetes::ApiError) do |error|
+        expect(error.code).to eq(500)
+        expect(error.message).to include("watch error")
+      end
+    end
+
+    it "raises ApiError for non-retryable ERROR events in resume mode" do
+      error_403_chunk = "{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":403,\"message\":\"forbidden\"}}\n"
+      allow(client).to receive(:build_request).and_return(
+        FakeWatchRequest.new(chunks: [error_403_chunk], response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil))
+      )
+
+      expect do
+        watch.connect("/api/v1/pods", nil, resume: true) { |_event| nil }
+      end.to raise_error(Kubernetes::ApiError) do |error|
+        expect(error.code).to eq(403)
+        expect(error.message).to include("forbidden")
+      end
+    end
+
+    it "still yields ERROR events in non-resume mode" do
+      error_403_chunk = "{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":403,\"message\":\"forbidden\"}}\n"
+      allow(client).to receive(:build_request).and_return(
+        FakeWatchRequest.new(chunks: [error_403_chunk], response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil))
+      )
+
+      events = []
+      response = watch.connect("/api/v1/pods", nil) do |event|
+        events << event
+      end
+
+      expect(response.code).to eq(200)
+      expect(events.dig(0, "object", "code")).to eq(403)
+    end
+
+    it "treats a post-header receive failure as a transport error in resume mode" do
+      request_one = FakeWatchRequest.new(
+        chunks: [],
+        response: FakeResponse.new(success_value: false, timed_out_value: false, code: 200, return_message: nil)
+      )
+      request_two = FakeWatchRequest.new(
+        chunks: [event_chunk("ADDED", "42", "pod-1")],
+        response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
+      )
+      allow(client).to receive(:build_request).and_return(request_one, request_two)
+      expect(watch).to receive(:sleep).with(1.0).ordered
+
+      expect do
+        watch.connect("/api/v1/pods", "40", resume: true) { |_event| raise "stop-watch" }
+      end.to raise_error("stop-watch")
     end
   end
 end

@@ -44,25 +44,48 @@ module Kubernetes
     #
     # With resume: true the watch reconnects from the last observed
     # resourceVersion (including BOOKMARK events) after clean stream ends and
-    # server errors, with exponential backoff. Consecutive failures are
-    # bounded by MAX_RECONNECT_ATTEMPTS; a stream that delivered events resets
-    # the failure budget, so long-lived watches survive intermittent errors.
+    # server errors, with exponential backoff. Retry-After hints from the
+    # server (header or Status body) are honored as a lower bound on the
+    # delay. Consecutive failures are bounded by MAX_RECONNECT_ATTEMPTS; a
+    # stream that delivered events resets the failure budget before the limit
+    # is enforced, so long-lived watches survive intermittent errors. ERROR
+    # events do not count as progress: retryable ones (429/5xx) consume the
+    # failure budget and non-retryable ones end the watch with an ApiError.
     # Non-retriable HTTP errors (4xx other than 429) end the watch and return
     # the response.
+    #
+    # Resumption semantics: the watch resumes from the resourceVersion of the
+    # last delivered event. Without an initial list checkpoint, a stream that
+    # is interrupted mid initial-snapshot (before the first bookmark or list
+    # state) may skip events not yet delivered; for full consistency combine
+    # a list call with a watch from the listed resourceVersion (this is what
+    # the informer builds on).
     def connect(path, resource_version = nil, resume: false, &_block)
       current_resource_version = resource_version
       failure_attempts = 0
 
       loop do
         reconnect_requested = false
+        error_events = []
         opts = { auth_names: ['BearerToken'] }
         url = make_url(path, current_resource_version)
         request = @client.build_request('GET', url, opts)
         last = ''
         events_yielded = 0
 
+        # Only dispatch body content for watch streams: error responses
+        # (4xx/5xx) carry a Status document that is not an event. Transport
+        # failures (code 0) may have delivered real bytes before failing, so
+        # their body content is still processed.
+        streaming = true
+        request.on_headers do |response|
+          code = response.code.to_i
+          streaming = code.zero? || code.between?(200, 299)
+        end
+
         process_event = lambda do |part|
           return if part.nil? || part.strip.empty?
+          return unless streaming
 
           event = parse_event(part)
           return unless event
@@ -70,6 +93,12 @@ module Kubernetes
           if watch_reset_event?(event)
             current_resource_version = nil
             reconnect_requested = true
+            next
+          end
+
+          if event['type'] == 'ERROR'
+            error_events << event
+            yield event
             next
           end
 
@@ -89,21 +118,23 @@ module Kubernetes
         end
 
         response = request.run
-        reason = reconnect_reason(response, reconnect_requested, resume: resume)
+        reason = reconnect_reason(response, reconnect_requested, resume: resume, error_events: error_events)
         return response unless reason
 
+        # A stream that delivered real events (not ERROR ones) made progress:
+        # reset the failure budget before enforcing the retry limit.
+        failure_attempts = 0 if progress?(events_yielded, reconnect_requested, error_events)
+
         if reason == :resume
-          sleep reconnect_backoff_seconds(0)
+          sleep retry_after_seconds(response, reconnect_backoff_seconds(0))
         else
           if failure_attempts >= MAX_RECONNECT_ATTEMPTS
-            raise_terminal_watch_error(response, reconnect_requested ? :reset : reason)
+            raise_terminal_watch_error(response, reconnect_requested ? :reset : reason, error_events)
           end
 
           failure_attempts += 1
-          sleep reconnect_backoff_seconds(failure_attempts - 1) if reason != :reset
+          sleep retry_after_seconds(response, reconnect_backoff_seconds(failure_attempts - 1)) if reason != :reset
         end
-
-        failure_attempts = 0 if resume && response && response.code.to_i.between?(200, 299) && events_yielded.positive?
       end
     end
 
@@ -142,7 +173,7 @@ module Kubernetes
       event['type'] == 'ERROR' && event.dig('object', 'code').to_i == 410
     end
 
-    def reconnect_reason(response, reconnect_requested, resume:)
+    def reconnect_reason(response, reconnect_requested, resume:, error_events: [])
       return :reset if reconnect_requested
       return nil unless response
 
@@ -150,21 +181,102 @@ module Kubernetes
       return :transport if response.timed_out? || code.zero?
       return nil unless resume
 
-      if code.between?(500, 599) || code == 429
-        :server_error
-      elsif code.between?(200, 299)
-        :resume
+      if code.between?(200, 299)
+        # A receive failure after the headers leaves the response unsuccessful
+        # with a 2xx code: treat it as a transport error, not a clean end.
+        return :transport unless response.success?
+
+        # A stream can end with ERROR events (e.g. a Status code 500) while
+        # the HTTP response itself is 200: classify those accordingly.
+        return :terminal_error if terminal_error_event?(error_events)
+        return :server_error if retryable_error_event?(error_events)
+
+        return :resume
       end
+
+      return :server_error if code == 429 || code.between?(500, 599)
+
+      nil
+    end
+
+    # A stream made progress when it delivered real events, without a 410
+    # reset request and without ERROR events.
+    def progress?(events_yielded, reconnect_requested, error_events)
+      return false if reconnect_requested
+      return false if error_events.any?
+
+      events_yielded.positive?
+    end
+
+    def status_code_of(event)
+      event.dig('object', 'code')
+    end
+
+    def retryable_error_event?(error_events)
+      error_events.any? do |event|
+        (code = status_code_of(event)) && (code == 429 || code >= 500)
+      end
+    end
+
+    def terminal_error_event?(error_events)
+      error_events.any? do |event|
+        (code = status_code_of(event)) && code != 429 && code < 500
+      end
+    end
+
+    def retryable_error_events(error_events)
+      error_events.find { |event| retryable_error_event?([event]) }
+    end
+
+    def terminal_error_events(error_events)
+      error_events.find { |event| terminal_error_event?([event]) }
+    end
+
+    # Honors server-provided Retry-After hints (header or Status body) as a
+    # lower bound on the reconnect delay, mirroring ApiClient#retry_interval_seconds.
+    def retry_after_seconds(response, fallback_seconds)
+      hint = response_retry_after(response)
+      return fallback_seconds unless hint
+
+      [fallback_seconds, hint].max
+    end
+
+    def response_retry_after(response)
+      return nil unless response.respond_to?(:headers)
+
+      headers = response.headers || {}
+      header_value = headers['Retry-After'] || headers['retry-after']
+      hint = header_value.to_s.match?(/\A\d+\z/) ? header_value.to_i : nil
+      hint || status_retry_after(response)
+    end
+
+    def status_retry_after(response)
+      body = response.respond_to?(:body) ? response.body : nil
+      return nil if body.nil? || body.empty?
+
+      status = JSON.parse(body)
+      retry_after = status.dig('details', 'retryAfterSeconds') if status.is_a?(Hash)
+      retry_after && retry_after.to_s.match?(/\A\d+\z/) ? retry_after.to_i : nil
+    rescue JSON::ParserError
+      nil
     end
 
     def reconnect_backoff_seconds(reconnect_attempt)
       RECONNECT_BACKOFF_SECONDS * (2**reconnect_attempt)
     end
 
-    def raise_terminal_watch_error(response, reconnect_reason)
+    def raise_terminal_watch_error(response, reconnect_reason, error_events = [])
       if reconnect_reason == :reset
         raise ApiError.new(code: 410, message: 'Watch resource version expired')
+      elsif reconnect_reason == :terminal_error
+        event = terminal_error_events(error_events)
+        raise ApiError.new(code: status_code_of(event), response_body: JSON.generate(event['object']),
+                           message: event.dig('object', 'message') || 'Watch received an ERROR event')
       elsif reconnect_reason == :server_error
+        if (event = retryable_error_events(error_events))
+          raise ApiError.new(code: status_code_of(event), response_body: JSON.generate(event['object']),
+                             message: event.dig('object', 'message') || 'Watch received an ERROR event')
+        end
         raise ApiError.new(code: response.code, response_headers: response.headers,
                            response_body: response.body), response.status_message
       elsif response&.timed_out?
