@@ -77,6 +77,7 @@ unit_specs = %w[
 
 integration_specs = %w[
   spec/api_client_spec.rb
+  spec/api_client_patch_content_type_spec.rb
   spec/auth_spec.rb
   spec/custom_objects_api_spec.rb
   spec/discovery_api_spec.rb
