@@ -422,10 +422,21 @@ module Kubernetes
       content_type = header_params['Content-Type']
       return unless content_type == 'application/merge-patch+json' ||
                     content_type == 'application/strategic-merge-patch+json'
-      return unless opts[:body].is_a?(String) && opts[:body] =~ /\A\s*\[/
+      return unless patch_array_body?(opts[:body])
 
       header_params['Content-Type'] = 'application/json-patch+json'
     end
+
+    # A JSON Patch document is always a top-level array; merge and strategic
+    # merge patch bodies are always objects. Recognize both serialized
+    # strings (String bodies pass through #object_to_http_body unchanged) and
+    # raw Arrays (serialized by #build_request_body).
+    def patch_array_body?(body)
+      return true if body.is_a?(Array)
+
+      body.is_a?(String) && body =~ /\A\s*\[/
+    end
+    private :patch_array_body?
     private :select_patch_content_type, :reconcile_patch_content_type!
 
     # Convert object (array, hash, object, etc) to JSON string.
