@@ -354,6 +354,26 @@ RSpec.describe "Authentication mechanisms" do
       expect(config.scheme).to eq("https")
     end
 
+    it "uses the exec certificate and key after HTTPS initialization" do
+      plugin = File.join(tmpdir, "certificate plugin")
+      File.write(plugin, <<~SCRIPT)
+        #!/bin/sh
+        echo '{"status":{"clientCertificateData":"CERT","clientKeyData":"KEY"}}'
+      SCRIPT
+      FileUtils.chmod(0o755, plugin)
+      config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+      kube_config_with_exec(
+        "apiVersion" => "client.authentication.k8s.io/v1",
+        "command" => plugin
+      ).configure(config)
+
+      request = Kubernetes::ApiClient.new(config).build_request(:get, "/api")
+
+      expect(request.base_url).to eq("https://example.invalid:443/api")
+      expect(File.read(request.options[:sslcert])).to eq("CERT")
+      expect(File.read(request.options[:sslkey])).to eq("KEY")
+    end
+
     it "raises ConfigError with installHint when the plugin cannot run" do
       config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
 

@@ -74,7 +74,6 @@ module Kubernetes
       loop do
         request = build_request(http_method, path, opts)
         response = request.run
-        notify_response_status(response)
 
         if @config.debugging
           @config.logger.debug "HTTP response body ~BEGIN~\n#{response.body}\n~END~\n"
@@ -119,7 +118,6 @@ module Kubernetes
     # @option opts [Object] :body HTTP body (JSON/XML)
     # @return [Typhoeus::Request] A Typhoeus Request
     def build_request(http_method, path, opts = {})
-      refresh_credentials
       url = build_request_url(path, opts)
       http_method = http_method.to_sym.downcase
 
@@ -137,8 +135,6 @@ module Kubernetes
         reconcile_patch_content_type!(header_params, opts)
       end
 
-      update_params_for_auth! header_params, query_params, opts[:auth_names]
-
       # set ssl_verifyhosts option based on @config.verify_ssl_host (true/false)
       _verify_ssl_host = @config.verify_ssl_host ? 2 : 0
 
@@ -150,8 +146,6 @@ module Kubernetes
         :timeout => @config.timeout,
         :ssl_verifypeer => @config.verify_ssl,
         :ssl_verifyhost => _verify_ssl_host,
-        :sslcert => @config.cert_file,
-        :sslkey => @config.key_file,
         :verbose => @config.debugging
       }
 
@@ -166,29 +160,23 @@ module Kubernetes
         end
       end
 
-      request = Typhoeus::Request.new(url, req_opts)
+      request = with_request_credentials do
+        update_params_for_auth! header_params, query_params, opts[:auth_names]
+        req_opts[:sslcert] = @config.cert_file
+        req_opts[:sslkey] = @config.key_file
+        Typhoeus::Request.new(url, req_opts)
+      end
       download_file(request) if opts[:return_type] == 'File'
       request
     end
 
-    # Refreshes credentials attached to the configuration (in-cluster
-    # service-account token, exec credential plugins) before the request is
-    # built, so every request path — including client-certificate requests
-    # built without auth_names — carries fresh credentials.
-    def refresh_credentials
-      @config&.in_cluster_credential&.refresh_credentials(@config)
-      @config&.exec_credential&.refresh_if_needed!
+    # TLS credentials apply even when no bearer auth scheme was requested.
+    def with_request_credentials(&block)
+      @config.in_cluster_credential&.refresh_credentials(@config)
+      provider = @config.exec_credential
+      provider ? provider.with_request_credentials(&block) : yield
     end
-    private :refresh_credentials
-
-    # Lets credential providers attached to the configuration react to a
-    # completed response. Called by ApiClient#call_api and Watch#connect, so
-    # both the retrying and the non-retrying request paths handle 401 the
-    # same way: an exec credential provider drops its cached credential and
-    # the next request re-executes the plugin. Internal use.
-    def notify_response_status(response)
-      @config&.exec_credential&.handle_unauthorized if response.code.to_i == 401
-    end
+    private :with_request_credentials
 
     # Builds the HTTP request body
     #

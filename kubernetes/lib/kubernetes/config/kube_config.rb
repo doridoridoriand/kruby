@@ -72,10 +72,6 @@ module Kubernetes
       cluster = context['cluster'] || {}
 
       configuration.tap do |c|
-        # TLS/server settings first so exec-provided certificates are applied
-        # after them and win over (normally unset) static kubeconfig paths.
-        init_server(cluster, user, c)
-
         # Credentials are scoped to the configuration instance: switching
         # contexts or auth styles must not leave a stale provider attached,
         # and a reused configuration must not carry the previous context's
@@ -85,6 +81,9 @@ module Kubernetes
         c.api_key.delete('authorization')
         c.api_key.delete('BearerToken')
         c.api_key_prefix.delete('BearerToken')
+
+        # Apply static TLS settings before installing any exec certificates.
+        init_server(cluster, user, c)
         if user['exec']
           Kubernetes::ExecCredential.new(
             resolved_exec_command(user['exec']), ENV, exec_cluster_info(cluster, user)
@@ -125,6 +124,8 @@ module Kubernetes
       if cluster['certificate-authority']
         cluster_info['certificate-authority-data'] = Base64.strict_encode64(File.read(cluster['certificate-authority']))
       end
+      extension = cluster['extensions']&.find { |entry| entry['name'] == 'client.authentication.k8s.io/exec' }
+      cluster_info['config'] = extension['extension'] if extension
       cluster_info
     end
   public

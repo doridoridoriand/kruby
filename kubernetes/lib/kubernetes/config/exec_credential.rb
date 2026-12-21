@@ -12,12 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-require 'base64'
 require 'json'
 require 'open3'
+require 'tempfile'
 require 'thread'
 require 'time'
-require 'tmpdir'
 
 require 'kubernetes/config/error'
 
@@ -34,8 +33,8 @@ module Kubernetes
   # The provider only manages credentials it installed itself: when a refresh
   # stops returning a token (or a certificate pair), previously installed
   # credentials are removed, while static kubeconfig credentials configured
-  # next to the plugin are preserved. Executed PEM material is retired when a
-  # newer pair replaces it.
+  # next to the plugin are preserved. Each request holds its original PEM
+  # files until it completes, even if the plugin refreshes in the meantime.
   class ExecCredential
     SUPPORTED_API_VERSIONS = %w[
       client.authentication.k8s.io/v1
@@ -43,7 +42,41 @@ module Kubernetes
     ].freeze
     TOKEN_REFRESH_LEEWAY_SECONDS = 10
     STDERR_PREVIEW_LIMIT = 500
-    CERT_DIR_PREFIX = 'kruby-exec-cred'
+
+    # The provider and each outstanding request own one reference. All
+    # changes to the count run under the provider mutex. Tempfile also unlinks
+    # files on GC or normal exit if a request or provider is abandoned.
+    class CertificatePair
+      attr_reader :cert, :key
+
+      def initialize(cert, key)
+        @pid = Process.pid
+        @references = 1
+        @cert = Tempfile.new(['kruby-exec-cred', '.crt'])
+        @key = Tempfile.new(['kruby-exec-cred', '.key'])
+        @cert.write(cert)
+        @key.write(key)
+        @cert.close
+        @key.close
+      rescue StandardError
+        @cert&.close!
+        @key&.close!
+        raise
+      end
+
+      def retain
+        @references += 1
+      end
+
+      def release
+        @references -= 1
+        return unless @references.zero? && Process.pid == @pid
+
+        @cert.unlink
+        @key.unlink
+      end
+    end
+    private_constant :CertificatePair
 
     attr_reader :spec
 
@@ -56,46 +89,57 @@ module Kubernetes
       @status = nil
       @expires_at = nil
       @installed_token = false
-      @installed_cert_paths = nil
-      @cert_dir = nil
+      @certificate_pair = nil
     end
 
     # Runs the plugin (or returns the cached credential) and applies it to the
     # attached configuration when the cached credential is missing or expired.
     def configure(configuration)
-      @configuration = configuration
       configuration.exec_credential = self
-      credential
+      @mutex.synchronize do
+        @configuration = configuration
+        expired? ? refresh : apply_to_configuration(@status)
+      end
       configuration
+    end
+
+    # A configuration may be reused for a different cluster or auth method.
+    def detach
+      @mutex.synchronize do
+        apply_to_configuration({}) if @configuration
+        @configuration = nil
+        clear_cache
+      end
     end
 
     # Current ExecCredential status hash; re-runs the plugin and applies the
     # refreshed credential when the cache is missing or expired.
     def credential
       @mutex.synchronize do
-        apply_to_configuration(evaluate) if expired?
+        refresh if expired?
         @status
       end
     end
 
-    # Re-runs the plugin and updates the configuration when the cached
-    # credential is expired. Called before every request via
-    # ApiClient#build_request, independent of the request's auth settings.
     def refresh_if_needed!
-      @mutex.synchronize do
-        return unless expired?
+      @mutex.synchronize { refresh if expired? }
+    end
 
-        apply_to_configuration(evaluate)
+    # Snapshot the header and both paths while refresh is excluded. Only
+    # request construction runs under the lock, never the network operation.
+    def with_request_credentials
+      @mutex.synchronize do
+        refresh if expired?
+        request = yield
+        track_request(request, @status, @certificate_pair)
+        request
       end
     end
 
     # Drops the cached credential when the API server reports 401 so the next
     # request re-executes the plugin (mirrors client-go's exec provider).
     def handle_unauthorized
-      @mutex.synchronize do
-        @status = nil
-        @expires_at = nil
-      end
+      @mutex.synchronize { clear_cache }
     end
 
     def expired?
@@ -105,6 +149,36 @@ module Kubernetes
     end
 
     private
+
+    # This callback also runs for watches and requests queued directly with
+    # Typhoeus. A delayed 401 must not invalidate a newer plugin result.
+    def track_request(request, status, pair)
+      pair&.retain
+      complete = proc do |response|
+        @mutex.synchronize do
+          # Typhoeus keeps the request on the response. Drop our callback so
+          # a saved response cannot retain the provider and its credentials.
+          next unless request.on_complete.delete(complete)
+
+          pair&.release
+          clear_cache if response.code.to_i == 401 && @status.equal?(status)
+        end
+      end
+      request.on_complete(&complete)
+    end
+
+    def clear_cache
+      @status = nil
+      @expires_at = nil
+    end
+
+    def refresh
+      status = evaluate
+      expires_at = parse_expiration(status['expirationTimestamp'])
+      apply_to_configuration(status) if @configuration
+      @expires_at = expires_at
+      @status = status
+    end
 
     def evaluate
       validate_spec!
@@ -196,8 +270,7 @@ module Kubernetes
         raise ConfigError, 'exec: credential plugin returned no token and no client certificate pair'
       end
 
-      @expires_at = parse_expiration(status['expirationTimestamp'])
-      @status = status
+      status
     rescue JSON::ParserError => e
       raise ConfigError, "exec: credential plugin returned invalid JSON: #{e.message}"
     end
@@ -215,7 +288,13 @@ module Kubernetes
     # static kubeconfig credentials stay intact.
     def apply_to_configuration(status)
       configuration = @configuration
-      return unless configuration
+      cert = status['clientCertificateData']
+      key = status['clientKeyData']
+      if cert && !cert.empty? && key && !key.empty?
+        replace_certificate_pair(CertificatePair.new(cert, key))
+      elsif @certificate_pair
+        replace_certificate_pair(nil)
+      end
 
       token = status['token']
       if token && !token.empty?
@@ -226,44 +305,14 @@ module Kubernetes
         configuration.api_key.delete('authorization')
         @installed_token = false
       end
-
-      cert = status['clientCertificateData']
-      key = status['clientKeyData']
-      if cert && !cert.empty? && key && !key.empty?
-        install_certificate_pair(cert, key)
-      elsif @installed_cert_paths
-        configuration.cert_file = nil
-        configuration.key_file = nil
-        @installed_cert_paths = nil
-      end
     end
 
-    # Installs the pair at stable paths inside a provider-private temp dir and
-    # refreshes them in place (write to a unique temp name + atomic rename).
-    # Requests already built with these paths keep valid files no matter when
-    # they run — ApiClient#build_request only captures the paths — and no
-    # credential material accumulates across refreshes. Superseded content
-    # stays on disk until the process exits, inside a 0700 directory.
-    def install_certificate_pair(cert, key)
-      ensure_cert_dir
-      cert_path = File.join(@cert_dir, 'client.crt')
-      key_path = File.join(@cert_dir, 'client.key')
-      atomic_write(cert_path, cert)
-      atomic_write(key_path, key)
-      @configuration.cert_file = cert_path
-      @configuration.key_file = key_path
-      @installed_cert_paths = [cert_path, key_path]
-    end
-
-    def ensure_cert_dir
-      @cert_dir ||= Dir.mktmpdir(CERT_DIR_PREFIX)
-      File.chmod(0o700, @cert_dir)
-    end
-
-    def atomic_write(path, content)
-      temp = File.join(@cert_dir, ".#{File.basename(path)}.#{Process.pid}.#{Thread.current.object_id}")
-      File.open(temp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(content) }
-      File.rename(temp, path)
+    def replace_certificate_pair(pair)
+      previous = @certificate_pair
+      @certificate_pair = pair
+      @configuration.cert_file = pair&.cert&.path
+      @configuration.key_file = pair&.key&.path
+      previous&.release
     end
 
     def failure_message(prefix, stderr)

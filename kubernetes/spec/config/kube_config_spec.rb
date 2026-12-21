@@ -384,6 +384,13 @@ describe Kubernetes::KubeConfig do
               tls-server-name: k8s.example.test
               proxy-url: http://proxy.example.test:3128
               certificate-authority: #{ca_file}
+              extensions:
+              - name: other.example.test
+                extension: {ignored: true}
+              - name: client.authentication.k8s.io/exec
+                extension:
+                  audience: test-cluster
+                  scopes: [read, write]
             name: cl
           contexts:
           - context:
@@ -409,8 +416,14 @@ describe Kubernetes::KubeConfig do
           'insecure-skip-tls-verify' => false,
           'tls-server-name' => 'k8s.example.test',
           'proxy-url' => 'http://proxy.example.test:3128',
-          'certificate-authority-data' => Base64.strict_encode64("CA-PEM")
+          'certificate-authority-data' => Base64.strict_encode64("CA-PEM"),
+          'config' => { 'audience' => 'test-cluster', 'scopes' => %w[read write] }
         )
+
+        kube_config = Kubernetes::KubeConfig.new(config_file)
+        kube_config.config['users'].first['user']['exec']['provideClusterInfo'] = false
+        kube_config.configure(config, 'c')
+        expect(JSON.parse(File.read(info_path)).fetch('spec')).not_to have_key('cluster')
       end
     end
   end
@@ -461,21 +474,18 @@ describe Kubernetes::KubeConfig do
   end
 
   context 'load from defaults' do
-    before(:each) do
-      # Clear out everything before each run.
-      ENV['HOME'] = nil
-      ENV['KUBECONFIG'] = nil
-      ENV['KUBERNETES_SERVICE_HOST'] = nil
-      ENV['KUBERNETES_SERVICE_PORT'] = nil
+    around do |example|
+      keys = %w[HOME KUBECONFIG KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT]
+      saved = ENV.slice(*keys)
+      keys.each { |key| ENV.delete(key) }
+      example.run
+    ensure
+      keys.each { |key| ENV[key] = saved[key] }
+    end
 
-      # Suppress warnings
-      warn_level = $VERBOSE
-      $VERBOSE = nil
-      Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME =
-        '/non/existent/file/token'.freeze
-      Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME =
-        '/non/existent/file/ca.crt'.freeze
-      $VERBOSE = warn_level
+    before do
+      stub_const('Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME', '/non/existent/file/token')
+      stub_const('Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME', '/non/existent/file/ca.crt')
     end
 
     it 'should load from KUBECONFIG' do
@@ -498,16 +508,8 @@ describe Kubernetes::KubeConfig do
       ENV['KUBERNETES_SERVICE_HOST'] = 'kubernetes'
       ENV['KUBERNETES_SERVICE_PORT'] = '8888'
 
-      # Suppress warnings
-      warn_level = $VERBOSE
-      $VERBOSE = nil
-
-      # Override constants for token and cert locations
-      Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME =
-        Kubernetes::Testing.file_fixture('config/config').to_s
-      Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME =
-        Kubernetes::Testing.file_fixture('certs/ca.crt').to_s
-      $VERBOSE = warn_level
+      stub_const('Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME', Kubernetes::Testing.file_fixture('config/config').to_s)
+      stub_const('Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME', Kubernetes::Testing.file_fixture('certs/ca.crt').to_s)
 
       config = Kubernetes::Configuration.default_config
 

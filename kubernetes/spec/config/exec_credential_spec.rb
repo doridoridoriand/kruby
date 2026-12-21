@@ -76,6 +76,8 @@ RSpec.describe Kubernetes::ExecCredential do
       expect(configuration.api_key).not_to include("BearerToken")
       expect(File.read(configuration.cert_file)).to eq("CERT-PEM")
       expect(File.read(configuration.key_file)).to eq("KEY-PEM")
+      expect(File.stat(configuration.cert_file).mode & 0o777).to eq(0o600)
+      expect(File.stat(configuration.key_file).mode & 0o777).to eq(0o600)
     end
 
     it "raises a ConfigError when the plugin is missing and includes installHint" do
@@ -268,45 +270,103 @@ RSpec.describe Kubernetes::ExecCredential do
     end
 
     it "applies a refreshed credential when #credential is called directly" do
-      expired = (Time.now - 60).utc.iso8601
       plugin = token_plugin("cred-apply", "tok-1")
       provider = described_class.new(spec_for(plugin))
       provider.configure(configuration)
 
+      token_plugin("cred-apply", "tok-2")
       provider.handle_unauthorized
       provider.credential
 
-      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-1")
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
     end
 
-    it "refreshes the certificate pair in place at stable paths" do
-      expired = (Time.now - 60).utc.iso8601
-      counter = File.join(tmpdir, "cert-rotation-count")
-      plugin = write_plugin("cert-rotation", <<~SCRIPT)
+    def certificate_plugin(version)
+      write_plugin("cert-rotation", <<~SCRIPT)
         #!/bin/sh
-        n=$(cat #{counter} 2>/dev/null || echo 0)
-        n=$(( n + 1 ))
-        echo "$n" > #{counter}
-        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","clientCertificateData":"CERT-'"$n"'","clientKeyData":"KEY-'"$n"'"}}'
+        echo '{"status":{"token":"token-#{version}","clientCertificateData":"CERT-#{version}","clientKeyData":"KEY-#{version}"}}'
       SCRIPT
-      provider = described_class.new(spec_for(plugin))
+    end
+
+    it "keeps each queued request's pair across refreshes until the last request completes" do
+      provider = described_class.new(spec_for(certificate_plugin(1)))
       provider.configure(configuration)
-      first_cert = configuration.cert_file
+      client = Kubernetes::ApiClient.new(configuration)
+      first = client.build_request(:get, "/first")
+      completed = []
+      callback = proc { |response| completed << response.code }
+      first.on_complete(&callback)
+      second = client.build_request(:get, "/second", auth_names: ["BearerToken"])
+      original = first.options.values_at(:sslcert, :sslkey)
+      expect(second.options.values_at(:sslcert, :sslkey)).to eq(original)
 
+      certificate_plugin(2)
+      provider.handle_unauthorized
       provider.refresh_if_needed!
+      intermediate = [configuration.cert_file, configuration.key_file]
 
-      # The path stays stable and the content is replaced atomically, so
-      # requests built before the refresh keep a valid file to read.
-      expect(configuration.cert_file).to eq(first_cert)
-      expect(File.read(configuration.cert_file)).to eq("CERT-2")
-      expect(File.read(configuration.key_file)).to eq("KEY-2")
-      expect(File.exist?(File.join(tmpdir, "cert-rotation-count"))).to be(true)
+      certificate_plugin(3)
+      provider.handle_unauthorized
+      latest = client.build_request(:get, "/latest", auth_names: ["BearerToken"])
+      current = latest.options.values_at(:sslcert, :sslkey)
 
-      provider.refresh_if_needed!
+      expect(original.map { |path| File.read(path) }).to eq(%w[CERT-1 KEY-1])
+      expect(second.options[:headers]["authorization"]).to eq("Bearer token-1")
+      expect(intermediate.none? { |path| File.exist?(path) }).to be(true)
+      expect(current.map { |path| File.read(path) }).to eq(%w[CERT-3 KEY-3])
+      expect(latest.options[:headers]["authorization"]).to eq("Bearer token-3")
 
-      expect(File.read(configuration.cert_file)).to eq("CERT-3")
-      expect(File.exist?(first_cert)).to be(true)
-      expect(Dir.children(File.dirname(first_cert)).sort).to eq(["client.crt", "client.key"])
+      stub_request(:get, "http://localhost/second").to_return(status: 401)
+      second.run
+      expect(provider.expired?).to be_falsey
+      expect(original.map { |path| File.read(path) }).to eq(%w[CERT-1 KEY-1])
+
+      stub_request(:get, "http://localhost/first").to_return(status: 200)
+      first.run
+      expect(completed).to eq([200])
+      expect(first.on_complete).to eq([callback])
+      expect(original.none? { |path| File.exist?(path) }).to be(true)
+      expect(current.map { |path| File.read(path) }).to eq(%w[CERT-3 KEY-3])
+    end
+
+    it "keeps pending files alive when the configuration switches to a different provider" do
+      described_class.new(spec_for(certificate_plugin(1))).configure(configuration)
+      client = Kubernetes::ApiClient.new(configuration)
+      pending = client.build_request(:get, "/api")
+      paths = pending.options.values_at(:sslcert, :sslkey)
+
+      replacement = described_class.new(spec_for(token_plugin("replacement", "new")))
+      replacement.configure(configuration)
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer new")
+      expect(configuration.cert_file).to be_nil
+      expect(configuration.key_file).to be_nil
+      expect(paths.map { |path| File.read(path) }).to eq(%w[CERT-1 KEY-1])
+
+      stub_request(:get, "http://localhost/api").to_return(status: 401)
+      pending.run
+      expect(replacement.expired?).to be_falsey
+      expect(paths.none? { |path| File.exist?(path) }).to be(true)
+    end
+
+    it "does not publish a partial refresh if creating the second file fails" do
+      provider = described_class.new(spec_for(certificate_plugin(1)))
+      provider.configure(configuration)
+      original = [configuration.cert_file, configuration.key_file]
+      certificate_plugin(2)
+      provider.handle_unauthorized
+      partial = nil
+      allow(Tempfile).to receive(:new).and_wrap_original do |create, *args|
+        raise Errno::ENOSPC if partial
+
+        create.call(*args).tap { |file| partial = file.path }
+      end
+
+      expect { provider.refresh_if_needed! }.to raise_error(Errno::ENOSPC)
+      expect(File.exist?(partial)).to be(false)
+      expect(provider.expired?).to be(true)
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer token-1")
+      expect([configuration.cert_file, configuration.key_file]).to eq(original)
+      expect(original.map { |path| File.read(path) }).to eq(%w[CERT-1 KEY-1])
     end
 
     it "propagates plugin failures during refresh" do
@@ -352,35 +412,19 @@ RSpec.describe Kubernetes::ExecCredential do
       expect(File.read(configuration.key_file)).to eq("KEY-2")
     end
 
-    it "retires installed certificate files and clears the token when the refresh is token-only" do
-      expired = (Time.now - 60).utc.iso8601
-      plugin = write_plugin("cert-then-token", <<~SCRIPT)
-        #!/bin/sh
-        if [ -f #{tmpdir}/phase3 ]; then
-          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","token":"tok-2"}}'
-        else
-          touch #{tmpdir}/phase3
-          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"expirationTimestamp":"#{expired}","clientCertificateData":"CERT-1","clientKeyData":"KEY-1"}}'
-        fi
-      SCRIPT
-      provider = described_class.new(spec_for(plugin))
+    it "retires a certificate pair when a token-only refresh replaces it" do
+      provider = described_class.new(spec_for(certificate_plugin(1)))
       provider.configure(configuration)
-      old_cert = configuration.cert_file
-      old_key = configuration.key_file
+      original = [configuration.cert_file, configuration.key_file]
 
+      token_plugin("cert-rotation", "tok-2")
+      provider.handle_unauthorized
       provider.refresh_if_needed!
 
       expect(configuration.cert_file).to be_nil
       expect(configuration.key_file).to be_nil
       expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
-      # The provider-private files stay on disk until the process exits; the
-      # configuration simply stops referencing them.
-      expect(File.exist?(old_cert)).to be(true)
-
-      provider.refresh_if_needed!
-
-      expect(configuration.cert_file).to be_nil
-      expect(configuration.api_key["BearerToken"]).to eq("Bearer tok-2")
+      expect(original.none? { |path| File.exist?(path) }).to be(true)
     end
 
     it "preserves static kubeconfig certificates when the plugin only provides a token" do
@@ -421,24 +465,38 @@ RSpec.describe Kubernetes::ExecCredential do
   end
 
   describe "ApiClient response hooks" do
-    FakeStatus = Struct.new(:code)
+    let(:client) { Kubernetes::ApiClient.new(configuration) }
+    let(:provider) { described_class.new(spec_for(token_plugin("auth", "first"))) }
 
-    it "invalidates the exec credential provider when a request completes with 401" do
-      provider = instance_double(Kubernetes::ExecCredential)
-      expect(provider).to receive(:handle_unauthorized)
-      configuration.exec_credential = provider
-      client = Kubernetes::ApiClient.new(configuration)
+    it "invalidates the credential on direct requests only for a 401" do
+      provider.configure(configuration)
+      stub_request(:get, "http://localhost/api").to_return({ status: 500 }, { status: 401 })
 
-      client.notify_response_status(FakeStatus.new(401))
+      client.build_request(:get, "/api").run
+      expect(provider.expired?).to be_falsey
+      client.build_request(:get, "/api").run
+      expect(provider.expired?).to be(true)
     end
 
-    it "does not invalidate the provider for other status codes" do
-      provider = instance_double(Kubernetes::ExecCredential)
-      expect(provider).not_to receive(:handle_unauthorized)
-      configuration.exec_credential = provider
-      client = Kubernetes::ApiClient.new(configuration)
+    it "invalidates the credential on watch responses" do
+      provider.configure(configuration)
+      stub_request(:get, "http://localhost/api?watch=true").to_return(status: 401, body: "")
 
-      client.notify_response_status(FakeStatus.new(500))
+      Kubernetes::Watch.new(client).connect("/api") { |_event| }
+
+      expect(provider.expired?).to be(true)
+    end
+
+    it "refreshes the bearer header before retrying a 401" do
+      provider.configure(configuration)
+      token_plugin("auth", "second")
+      configuration.retry_configuration = { max_retries: 1, retry_statuses: [401], base_interval_seconds: 0 }
+      stub_request(:get, "http://localhost/api").with(headers: { "Authorization" => "Bearer first" })
+        .to_return(status: 401)
+      stub_request(:get, "http://localhost/api").with(headers: { "Authorization" => "Bearer second" })
+        .to_return(status: 200)
+
+      expect(client.call_api(:get, "/api", auth_names: ["BearerToken"])[1]).to eq(200)
     end
 
     it "re-executes the plugin on the next request after a 401 response" do

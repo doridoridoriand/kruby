@@ -2,39 +2,46 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-12-21 15:51:17 UTC
+生成時刻: 2026-12-21 16:40:38 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
 
-- `feature/exec-credential-plugin` 上の staged changes を引き継ぐための handoff スナップショットです。
+- `fix/172-exec-certificate-lifetime` 上の staged changes を引き継ぐための handoff スナップショットです。
 - issue / ticket / spec などの意図は自動取得できないため、必要ならこのファイルに追記してください。
 
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `1092c191d161ac2b646bd2fdb0b4f866ceaf5e5a` (`Merge remote-tracking branch 'origin/master' into feature/exec-credential-plugin`)
+- 基点の `HEAD`: `158b0b6d70de2654f92780cec865b3855ad4b600` (`fix: hyphenated ExecCredential cluster fields and stable PEM paths`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
 
+- `docs/kubernetes-version-upgrade.md`: staged modification.
+- `kubernetes/lib/kubernetes/api_client.rb`: staged modification.
 - `kubernetes/lib/kubernetes/config/exec_credential.rb`: staged modification.
+- `kubernetes/lib/kubernetes/config/incluster_config.rb`: staged modification.
 - `kubernetes/lib/kubernetes/config/kube_config.rb`: staged modification.
+- `kubernetes/lib/kubernetes/configuration.rb`: staged modification.
+- `kubernetes/lib/kubernetes/watch.rb`: staged modification.
+- `kubernetes/spec/auth_spec.rb`: staged modification.
 - `kubernetes/spec/config/exec_credential_spec.rb`: staged modification.
 - `kubernetes/spec/config/kube_config_spec.rb`: staged modification.
+- `kubernetes/spec/watch_edge_cases_spec.rb`: staged modification.
 
 ## 4. Branch / Commit
 
-- Branch: `feature/exec-credential-plugin`
-- Base HEAD: `1092c191d161ac2b646bd2fdb0b4f866ceaf5e5a`
+- Branch: `fix/172-exec-certificate-lifetime`
+- Base HEAD: `158b0b6d70de2654f92780cec865b3855ad4b600`
 - Recent commits:
 
 ```text
+158b0b6 fix: hyphenated ExecCredential cluster fields and stable PEM paths
 1092c19 Merge remote-tracking branch 'origin/master' into feature/exec-credential-plugin
 ee2e48b fix: default patch Content-Type to strategic merge patch (#163) (#171)
 079f60d fix: shared response hooks, context reuse hygiene, exec credential lifecycle
 e9af3ff fix: scope credential refresh per configuration and harden exec plugin handling
-a41d34d test: use POSIX shell quoting in exec credential plugin fixtures
 ```
 
 ## 5. Commands Run
@@ -43,11 +50,18 @@ a41d34d test: use POSIX shell quoting in exec credential plugin fixtures
 - `git diff --cached --stat --no-renames -- . ':(exclude)docs/handoff.md'`: staged diff size summary.
 
 ```text
- .../lib/kubernetes/config/exec_credential.rb       | 57 +++++++++++-----------
- kubernetes/lib/kubernetes/config/kube_config.rb    | 12 +++--
- kubernetes/spec/config/exec_credential_spec.rb     | 23 +++++----
- kubernetes/spec/config/kube_config_spec.rb         | 51 +++++++++++++++++++
- 4 files changed, 100 insertions(+), 43 deletions(-)
+ docs/kubernetes-version-upgrade.md                 |  23 +--
+ kubernetes/lib/kubernetes/api_client.rb            |  36 ++---
+ .../lib/kubernetes/config/exec_credential.rb       | 167 +++++++++++++-------
+ .../lib/kubernetes/config/incluster_config.rb      |   8 +-
+ kubernetes/lib/kubernetes/config/kube_config.rb    |   9 +-
+ kubernetes/lib/kubernetes/configuration.rb         |   9 +-
+ kubernetes/lib/kubernetes/watch.rb                 |   1 -
+ kubernetes/spec/auth_spec.rb                       |  20 +++
+ kubernetes/spec/config/exec_credential_spec.rb     | 174 ++++++++++++++-------
+ kubernetes/spec/config/kube_config_spec.rb         |  54 ++++---
+ kubernetes/spec/watch_edge_cases_spec.rb           |   4 -
+ 11 files changed, 309 insertions(+), 196 deletions(-)
 ```
 
 ## 6. Verification

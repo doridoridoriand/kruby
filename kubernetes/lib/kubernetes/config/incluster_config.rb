@@ -81,14 +81,14 @@ module Kubernetes
     def configure(configuration, try_refresh_token: true)
       validate
       load_token
+      # Detach the old provider before installing the service-account token,
+      # even when periodic refresh is disabled.
+      configuration.exec_credential = nil
+      configuration.in_cluster_credential = nil
       apply_credentials(configuration)
       configuration.scheme = 'https'
       configuration.host = "#{host}:#{port}"
       configuration.ssl_ca_cert = ca_cert
-      # Providers are detached even when refresh is disabled so a reused
-      # configuration never keeps a stale provider attached.
-      configuration.in_cluster_credential = nil
-      configuration.exec_credential = nil
       return unless try_refresh_token
 
       # Refresh handling is scoped to this configuration instance: a

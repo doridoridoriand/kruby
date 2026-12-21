@@ -99,7 +99,14 @@ module Kubernetes
     # Optional exec credential provider (Kubernetes::ExecCredential) attached
     # by kubeconfig loading; refreshed before requests when its credential
     # expired. Internal use.
-    attr_accessor :exec_credential
+    attr_reader :exec_credential
+
+    def exec_credential=(provider)
+      return if provider.equal?(@exec_credential)
+
+      @exec_credential.detach if @exec_credential.respond_to?(:detach)
+      @exec_credential = provider
+    end
 
     # Optional in-cluster credential (Kubernetes::InClusterConfig) attached by
     # in-cluster loading; refreshed before requests when its token expired.
