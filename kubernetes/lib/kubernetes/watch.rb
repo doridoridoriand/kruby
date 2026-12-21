@@ -71,6 +71,7 @@ module Kubernetes
         url = make_url(path, current_resource_version)
         request = @client.build_request('GET', url, opts)
         last = ''
+        error_chunks = +''
         events_yielded = 0
 
         # Only dispatch body content for watch streams: error responses
@@ -108,6 +109,7 @@ module Kubernetes
         end
 
         request.on_body do |chunk|
+          error_chunks << chunk unless streaming
           last, pieces = split_lines(last, chunk)
           pieces.each { |part| process_event.call(part) }
         end
@@ -121,19 +123,25 @@ module Kubernetes
         reason = reconnect_reason(response, reconnect_requested, resume: resume, error_events: error_events)
         return response unless reason
 
+        # Non-retryable ERROR events (other than the 410 reset above) end the
+        # watch immediately instead of entering the retry loop.
+        raise_terminal_watch_error(response, reason, error_events) if reason == :terminal_error
+
         # A stream that delivered real events (not ERROR ones) made progress:
-        # reset the failure budget before enforcing the retry limit.
-        failure_attempts = 0 if progress?(events_yielded, reconnect_requested, error_events)
+        # reset the failure budget before enforcing the retry limit. The
+        # budget reset only applies in resume mode; with resume: false the
+        # three-reconnect exhaustion behaves as before.
+        failure_attempts = 0 if resume && events_yielded.positive?
 
         if reason == :resume
-          sleep retry_after_seconds(response, reconnect_backoff_seconds(0))
+          sleep retry_after_seconds(response, reconnect_backoff_seconds(0), error_chunks)
         else
           if failure_attempts >= MAX_RECONNECT_ATTEMPTS
-            raise_terminal_watch_error(response, reconnect_requested ? :reset : reason, error_events)
+            raise_terminal_watch_error(response, reconnect_requested ? :reset : reason, error_events, error_chunks)
           end
 
           failure_attempts += 1
-          sleep retry_after_seconds(response, reconnect_backoff_seconds(failure_attempts - 1)) if reason != :reset
+          sleep retry_after_seconds(response, reconnect_backoff_seconds(failure_attempts - 1), error_chunks) if reason != :reset
         end
       end
     end
@@ -199,15 +207,6 @@ module Kubernetes
       nil
     end
 
-    # A stream made progress when it delivered real events, without a 410
-    # reset request and without ERROR events.
-    def progress?(events_yielded, reconnect_requested, error_events)
-      return false if reconnect_requested
-      return false if error_events.any?
-
-      events_yielded.positive?
-    end
-
     def status_code_of(event)
       event.dig('object', 'code')
     end
@@ -234,24 +233,33 @@ module Kubernetes
 
     # Honors server-provided Retry-After hints (header or Status body) as a
     # lower bound on the reconnect delay, mirroring ApiClient#retry_interval_seconds.
-    def retry_after_seconds(response, fallback_seconds)
-      hint = response_retry_after(response)
+    # Typhoeus leaves response.body empty when an on_body callback consumed
+    # the stream, so the non-streaming error chunks are passed in for the
+    # Status-body hint.
+    def retry_after_seconds(response, fallback_seconds, error_body = nil)
+      hint = response_retry_after(response, error_body)
       return fallback_seconds unless hint
 
       [fallback_seconds, hint].max
     end
 
-    def response_retry_after(response)
+    def response_retry_after(response, error_body = nil)
       return nil unless response.respond_to?(:headers)
 
       headers = response.headers || {}
       header_value = headers['Retry-After'] || headers['retry-after']
       hint = header_value.to_s.match?(/\A\d+\z/) ? header_value.to_i : nil
-      hint || status_retry_after(response)
+      hint || status_retry_after(response_body_for(response, error_body))
     end
 
-    def status_retry_after(response)
+    def response_body_for(response, error_body)
       body = response.respond_to?(:body) ? response.body : nil
+      return error_body if (body.nil? || body.empty?) && error_body
+
+      body
+    end
+
+    def status_retry_after(body)
       return nil if body.nil? || body.empty?
 
       status = JSON.parse(body)
@@ -265,7 +273,7 @@ module Kubernetes
       RECONNECT_BACKOFF_SECONDS * (2**reconnect_attempt)
     end
 
-    def raise_terminal_watch_error(response, reconnect_reason, error_events = [])
+    def raise_terminal_watch_error(response, reconnect_reason, error_events = [], error_body = nil)
       if reconnect_reason == :reset
         raise ApiError.new(code: 410, message: 'Watch resource version expired')
       elsif reconnect_reason == :terminal_error
@@ -278,11 +286,16 @@ module Kubernetes
                              message: event.dig('object', 'message') || 'Watch received an ERROR event')
         end
         raise ApiError.new(code: response.code, response_headers: response.headers,
-                           response_body: response.body), response.status_message
-      elsif response&.timed_out?
+                           response_body: response_body_for(response, error_body)), response.status_message
+      elsif response.timed_out?
         raise ApiError.new('Watch connection timed out')
-      elsif response && response.code.to_i.zero?
+      elsif response.code.to_i.zero?
         raise ApiError.new(code: 0, message: response.return_message)
+      else
+        # Post-header receive failures can retain a 2xx code: raise a
+        # transport-style ApiError for the retry budget exhaustion too.
+        raise ApiError.new(code: response.code, response_headers: response.headers,
+                           response_body: response_body_for(response, error_body)), response.status_message
       end
     end
   end

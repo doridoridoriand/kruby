@@ -451,5 +451,95 @@ RSpec.describe Kubernetes::Watch do
         watch.connect("/api/v1/pods", "40", resume: true) { |_event| raise "stop-watch" }
       end.to raise_error("stop-watch")
     end
+
+    it "raises immediately for non-retryable ERROR events without retrying" do
+      error_403_chunk = "{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":403,\"message\":\"forbidden\"}}\n"
+      build_calls = 0
+      allow(client).to receive(:build_request) do
+        build_calls += 1
+        FakeWatchRequest.new(chunks: [error_403_chunk], response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil))
+      end
+      expect(watch).not_to receive(:sleep)
+
+      expect do
+        watch.connect("/api/v1/pods", nil, resume: true) { |_event| nil }
+      end.to raise_error(Kubernetes::ApiError) do |error|
+        expect(error.code).to eq(403)
+        expect(build_calls).to eq(1)
+      end
+    end
+
+    it "keeps the resume: false reconnect budget when streams deliver events" do
+      chunks = [event_chunk("ADDED", "10", "pod-1")]
+      allow(client).to receive(:build_request).and_return(
+        *(4.times.map do
+          FakeWatchRequest.new(chunks: chunks, response: FakeResponse.new(success_value: true, timed_out_value: false, code: 0, return_message: "connection reset"))
+        end)
+      )
+      expect(watch).to receive(:sleep).with(1.0).ordered
+      expect(watch).to receive(:sleep).with(2.0).ordered
+      expect(watch).to receive(:sleep).with(4.0).ordered
+
+      expect do
+        watch.connect("/api/v1/pods", nil) { |_event| nil }
+      end.to raise_error(Kubernetes::ApiError) { |error| expect(error.code).to eq(0) }
+    end
+
+    it "resets the resume failure budget when a stream delivers real events before an ERROR" do
+      error_500_chunk = "{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"code\":500,\"message\":\"watch error\"}}\n"
+      allow(client).to receive(:build_request).and_return(
+        *(4.times.map do
+          FakeWatchRequest.new(
+            chunks: [event_chunk("ADDED", "10", "pod-1"), error_500_chunk],
+            response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
+          )
+        end + [FakeWatchRequest.new(
+          chunks: [event_chunk("ADDED", "11", "pod-1")],
+          response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
+        )])
+      )
+      expect(watch).to receive(:sleep).with(1.0).exactly(4).times.ordered
+
+      expect do
+        watch.connect("/api/v1/pods", nil, resume: true) do |event|
+          next if event["type"] == "ERROR"
+
+          raise "stop-watch" if event.dig("object", "metadata", "resourceVersion") == "11"
+        end
+      end.to raise_error("stop-watch")
+    end
+
+    it "reads the Retry-After hint from the captured error body when the stream was consumed" do
+      request_one = FakeWatchRequest.new(
+        chunks: ["{\"kind\":\"Status\",\"details\":{\"retryAfterSeconds\":17}}\n"],
+        response: FakeResponse.new(success_value: false, timed_out_value: false, code: 503, return_message: nil,
+                                   status_message: "Service Unavailable")
+      )
+      request_two = FakeWatchRequest.new(
+        chunks: [event_chunk("ADDED", "42", "pod-1")],
+        response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
+      )
+      allow(client).to receive(:build_request).and_return(request_one, request_two)
+      expect(watch).to receive(:sleep).with(17).ordered
+
+      expect do
+        watch.connect("/api/v1/pods", "40", resume: true) { |_event| raise "stop-watch" }
+      end.to raise_error("stop-watch")
+    end
+
+    it "raises ApiError when a post-header failure exhausts the resume retry budget" do
+      allow(client).to receive(:build_request).and_return(
+        *(4.times.map do
+          FakeWatchRequest.new(chunks: [], response: FakeResponse.new(success_value: false, timed_out_value: false, code: 200, return_message: nil))
+        end)
+      )
+      expect(watch).to receive(:sleep).with(1.0).ordered
+      expect(watch).to receive(:sleep).with(2.0).ordered
+      expect(watch).to receive(:sleep).with(4.0).ordered
+
+      expect do
+        watch.connect("/api/v1/pods", "40", resume: true) { |_event| nil }
+      end.to raise_error(Kubernetes::ApiError) { |error| expect(error.code).to eq(200) }
+    end
   end
 end
