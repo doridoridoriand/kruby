@@ -60,6 +60,36 @@ pp client.list_namespaced_pod('default')
 
 For backward compatibility, `require 'kubernetes'` is also supported.
 
+## Patching
+
+Patch operations accept an explicit `content_type` option. By default, typed resource patches send a partial object as a strategic merge patch (like `kubectl patch`), custom object patches send a JSON merge patch, and RFC 6902 JSON Patch documents (arrays) are sent as `application/json-patch+json`.
+
+```ruby
+require 'kruby'
+
+# Strategic merge patch (default for a Hash body)
+api.patch_namespaced_pod('nginx', 'default', { 'spec' => { 'restartPolicy' => 'Always' } })
+
+# JSON Patch document (Array body is detected automatically)
+api.patch_namespaced_pod('nginx', 'default', [
+  { 'op' => 'replace', 'path' => '/spec/restartPolicy', 'value' => 'Always' }
+])
+
+# Server-side apply (requires apiVersion and kind, sent as YAML)
+api.patch_namespaced_pod(
+  'nginx',
+  'default',
+  {
+    'apiVersion' => 'v1',
+    'kind' => 'Pod',
+    'metadata' => { 'name' => 'nginx', 'namespace' => 'default' },
+    'spec' => { 'containers' => [{ 'name' => 'nginx', 'image' => 'nginx:1.16' }] }
+  },
+  field_manager: 'my-app',
+  content_type: 'application/apply-patch+yaml'
+)
+```
+
 ## Guides and Examples
 
 - The gem-facing README with curated API entry points lives in [`kubernetes/README.md`](kubernetes/README.md).

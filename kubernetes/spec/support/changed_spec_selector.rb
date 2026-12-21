@@ -19,7 +19,10 @@ module SpecSupport
     ].freeze
 
     DIRECT_SPEC_MAP = {
-      "kubernetes/lib/kubernetes/api_client.rb" => %w[spec/api_client_spec.rb],
+      "kubernetes/lib/kubernetes/api_client.rb" => %w[
+        spec/api_client_spec.rb
+        spec/api_client_patch_content_type_spec.rb
+      ],
       "kubernetes/lib/kubernetes/api_error.rb" => %w[spec/api_error_spec.rb],
       "kubernetes/lib/kubernetes/config/error.rb" => %w[spec/config/config_error_spec.rb],
       "kubernetes/lib/kubernetes/config/exec_credential.rb" => %w[

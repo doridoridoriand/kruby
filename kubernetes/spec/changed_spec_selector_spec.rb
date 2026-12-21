@@ -24,7 +24,10 @@ RSpec.describe SpecSupport::ChangedSpecSelector do
     selection = selector.resolve(changed_files: ["kubernetes/lib/kubernetes/api_client.rb"])
 
     expect(selection.fallback_used).to be(false)
-    expect(selection.selected_specs).to eq(["spec/api_client_spec.rb"])
+    expect(selection.selected_specs).to eq([
+      "spec/api_client_patch_content_type_spec.rb",
+      "spec/api_client_spec.rb"
+    ])
   end
 
   it "maps config implementation changes to the dedicated config specs" do
