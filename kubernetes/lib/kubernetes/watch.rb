@@ -36,9 +36,22 @@ module Kubernetes
       "#{uri.path}?#{query_string}"
     end
 
-    def connect(path, resource_version = nil, &_block)
+    # Connects to a watch endpoint and yields every event.
+    #
+    # With resume: false (default) the connection is retried on transport
+    # failures and 410 Gone events only, and the final response is returned
+    # once the stream ends — the pre-existing behavior.
+    #
+    # With resume: true the watch reconnects from the last observed
+    # resourceVersion (including BOOKMARK events) after clean stream ends and
+    # server errors, with exponential backoff. Consecutive failures are
+    # bounded by MAX_RECONNECT_ATTEMPTS; a stream that delivered events resets
+    # the failure budget, so long-lived watches survive intermittent errors.
+    # Non-retriable HTTP errors (4xx other than 429) end the watch and return
+    # the response.
+    def connect(path, resource_version = nil, resume: false, &_block)
       current_resource_version = resource_version
-      reconnect_attempts = 0
+      failure_attempts = 0
 
       loop do
         reconnect_requested = false
@@ -46,6 +59,7 @@ module Kubernetes
         url = make_url(path, current_resource_version)
         request = @client.build_request('GET', url, opts)
         last = ''
+        events_yielded = 0
 
         process_event = lambda do |part|
           return if part.nil? || part.strip.empty?
@@ -60,6 +74,7 @@ module Kubernetes
           end
 
           current_resource_version = extract_resource_version(event) || current_resource_version
+          events_yielded += 1
           yield event
         end
 
@@ -74,12 +89,21 @@ module Kubernetes
         end
 
         response = request.run
-        reconnect_reason = reconnect_reason(response, reconnect_requested)
-        return response unless reconnect_reason
-        raise_terminal_watch_error(response, reconnect_reason) if reconnect_attempts >= MAX_RECONNECT_ATTEMPTS
+        reason = reconnect_reason(response, reconnect_requested, resume: resume)
+        return response unless reason
 
-        reconnect_attempts += 1
-        sleep reconnect_backoff_seconds(reconnect_attempts - 1) if reconnect_reason == :transport
+        if reason == :resume
+          sleep reconnect_backoff_seconds(0)
+        else
+          if failure_attempts >= MAX_RECONNECT_ATTEMPTS
+            raise_terminal_watch_error(response, reconnect_requested ? :reset : reason)
+          end
+
+          failure_attempts += 1
+          sleep reconnect_backoff_seconds(failure_attempts - 1) if reason != :reset
+        end
+
+        failure_attempts = 0 if resume && response && response.code.to_i.between?(200, 299) && events_yielded.positive?
       end
     end
 
@@ -118,13 +142,19 @@ module Kubernetes
       event['type'] == 'ERROR' && event.dig('object', 'code').to_i == 410
     end
 
-    def reconnect_reason(response, reconnect_requested)
+    def reconnect_reason(response, reconnect_requested, resume:)
       return :reset if reconnect_requested
       return nil unless response
 
-      return :transport if response.timed_out? || response.code.to_i.zero?
+      code = response.code.to_i
+      return :transport if response.timed_out? || code.zero?
+      return nil unless resume
 
-      nil
+      if code.between?(500, 599) || code == 429
+        :server_error
+      elsif code.between?(200, 299)
+        :resume
+      end
     end
 
     def reconnect_backoff_seconds(reconnect_attempt)
@@ -134,6 +164,9 @@ module Kubernetes
     def raise_terminal_watch_error(response, reconnect_reason)
       if reconnect_reason == :reset
         raise ApiError.new(code: 410, message: 'Watch resource version expired')
+      elsif reconnect_reason == :server_error
+        raise ApiError.new(code: response.code, response_headers: response.headers,
+                           response_body: response.body), response.status_message
       elsif response&.timed_out?
         raise ApiError.new('Watch connection timed out')
       elsif response && response.code.to_i.zero?
