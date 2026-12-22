@@ -49,11 +49,12 @@ describe Kubernetes::InClusterConfig do
         c.host = 'localhost:443'
         c.ssl_ca_cert = Kubernetes::Testing.file_fixture('certs/ca.crt').to_s
         c.api_key['authorization'] = 'Bearer token1'
+        c.api_key['BearerToken'] = 'Bearer token1'
       end
       actual = Kubernetes::Configuration.new
 
       incluster_config.configure(actual)
-      expect(actual).to be_same_configuration_as(expected)
+      expect(actual.in_cluster_credential).to equal(incluster_config)
 
       old_expired_at = incluster_config.token_expires_at
       incluster_config.instance_variable_set(
@@ -61,11 +62,82 @@ describe Kubernetes::InClusterConfig do
         Kubernetes::Testing.file_fixture('tokens/token2').to_s
       )
       allow(Time).to receive(:now).and_return(Time.now+5)
-      actual.api_key_with_prefix('authorization')
+      Kubernetes::ApiClient.new(actual).build_request(:GET, '/api/v1/pods', auth_names: ['BearerToken'])
 
       expected.api_key['authorization'] = 'Bearer token2'
+      expected.api_key['BearerToken'] = 'Bearer token2'
       expect(actual).to be_same_configuration_as(expected)
       expect(incluster_config.token_expires_at).to be > old_expired_at
+    end
+
+    it 'refreshes the token when a request is built after expiry' do
+      actual = Kubernetes::Configuration.new
+      incluster_config.configure(actual)
+
+      old_expired_at = incluster_config.token_expires_at
+      incluster_config.instance_variable_set(
+        :@token_file,
+        Kubernetes::Testing.file_fixture('tokens/token2').to_s
+      )
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      Kubernetes::ApiClient.new(actual).build_request(:GET, '/api/v1/pods', auth_names: ['BearerToken'])
+
+      expect(actual.api_key['BearerToken']).to eq('Bearer token2')
+      expect(actual.api_key['authorization']).to eq('Bearer token2')
+      expect(incluster_config.token_expires_at).to be > old_expired_at
+    end
+
+    it 'detaches providers even when token refresh is disabled' do
+      actual = Kubernetes::Configuration.new
+      actual.exec_credential = Object.new
+      actual.in_cluster_credential = Object.new
+
+      incluster_config.configure(actual, try_refresh_token: false)
+
+      expect(actual.exec_credential).to be_nil
+      expect(actual.in_cluster_credential).to be_nil
+      expect(actual.api_key['authorization']).to eq('Bearer token1')
+      expect(actual.api_key['BearerToken']).to eq('Bearer token1')
+    end
+
+    it 'applies the shared token to every configuration using the provider' do
+      first = Kubernetes::Configuration.new
+      second = Kubernetes::Configuration.new
+      incluster_config.configure(first)
+      incluster_config.configure(second)
+
+      incluster_config.instance_variable_set(
+        :@token_file,
+        Kubernetes::Testing.file_fixture('tokens/token2').to_s
+      )
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      Kubernetes::ApiClient.new(first).build_request(:GET, '/api/v1/pods', auth_names: ['BearerToken'])
+
+      expect(first.api_key['BearerToken']).to eq('Bearer token2')
+      expect(second.api_key['BearerToken']).to eq('Bearer token1')
+
+      Kubernetes::ApiClient.new(second).build_request(:GET, '/api/v1/pods', auth_names: ['BearerToken'])
+
+      expect(second.api_key['BearerToken']).to eq('Bearer token2')
+    end
+
+    it 'does not leak the service-account token into unrelated configurations' do
+      incluster = Kubernetes::Configuration.new
+      incluster_config.configure(incluster)
+
+      other = Kubernetes::Configuration.new
+      other.api_key['authorization'] = 'Bearer kubeconfig-token'
+      other.api_key['BearerToken'] = 'Bearer kubeconfig-token'
+
+      incluster_config.instance_variable_set(
+        :@token_file,
+        Kubernetes::Testing.file_fixture('tokens/token2').to_s
+      )
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      Kubernetes::ApiClient.new(other).build_request(:GET, '/api/v1/pods', auth_names: ['BearerToken'])
+
+      expect(other.api_key['authorization']).to eq('Bearer kubeconfig-token')
+      expect(other.api_key['BearerToken']).to eq('Bearer kubeconfig-token')
     end
   end
 

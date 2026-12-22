@@ -61,6 +61,7 @@ end
 unit_specs = %w[
   spec/api_error_spec.rb
   spec/config/config_error_spec.rb
+  spec/config/exec_credential_spec.rb
   spec/config/incluster_config_spec.rb
   spec/config/kube_config_spec.rb
   spec/configuration_spec.rb

@@ -2,6 +2,9 @@
 
 require "spec_helper"
 require "base64"
+require "fileutils"
+require "stringio"
+require "tmpdir"
 require "fixtures/config/kube_config_hash"
 
 require "kubernetes/config/kube_config"
@@ -133,6 +136,7 @@ RSpec.describe "Authentication mechanisms" do
       config = Kubernetes::Configuration.new
       incluster_config.configure(config)
       expect(config.api_key["authorization"]).to eq("Bearer token1")
+      expect(config.api_key["BearerToken"]).to eq("Bearer token1")
     end
 
     it "uses KUBERNETES_SERVICE_HOST:port for IP-based host" do
@@ -264,6 +268,21 @@ RSpec.describe "Authentication mechanisms" do
       expect(config.auth_settings["BearerToken"][:value]).to eq("Bearer new")
     end
 
+    it "falls back to the kubeconfig-style authorization key in auth_settings" do
+      config = Kubernetes::Configuration.new
+      config.api_key["authorization"] = "Bearer legacy-token"
+      expect(config.auth_settings["BearerToken"][:value]).to eq("Bearer legacy-token")
+    end
+
+    it "applies the authorization fallback to outgoing request headers" do
+      config = Kubernetes::Configuration.new
+      config.api_key["authorization"] = "Bearer legacy-token"
+
+      request = Kubernetes::ApiClient.new(config).build_request(:get, "/api/v1/pods", auth_names: ["BearerToken"])
+
+      expect(request.options[:headers]["authorization"]).to eq("Bearer legacy-token")
+    end
+
     it "stores cert and key file paths" do
       config = Kubernetes::Configuration.new
       config.cert_file = "/path/to/client.pem"
@@ -293,6 +312,78 @@ RSpec.describe "Authentication mechanisms" do
 
     it "raises ConfigError for unknown user" do
       expect { kube_config.find_user("nonexistent") }.to raise_error(Kubernetes::ConfigError, /user.*not found/)
+    end
+  end
+
+  # ========== KubeConfig exec credential plugin ==========
+  describe Kubernetes::KubeConfig, "exec credential plugin" do
+    let(:tmpdir) { Dir.mktmpdir("kruby-exec-kubeconfig") }
+
+    around do |example|
+      example.run
+    ensure
+      FileUtils.remove_entry(tmpdir) if File.directory?(tmpdir)
+    end
+
+    def kube_config_with_exec(exec_spec)
+      Kubernetes::KubeConfig.new(nil, {
+        "clusters" => [{ "name" => "cl", "cluster" => { "server" => "https://example.invalid" } }],
+        "users" => [{ "name" => "exec-user", "user" => { "exec" => exec_spec } }],
+        "contexts" => [{ "name" => "c", "context" => { "cluster" => "cl", "user" => "exec-user" } }],
+        "current-context" => "c"
+      })
+    end
+
+    it "runs the plugin and applies the bearer token" do
+      plugin = File.join(tmpdir, "plugin.sh")
+      File.write(plugin, <<~SCRIPT)
+        #!/bin/sh
+        echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"kube-token"}}'
+      SCRIPT
+      FileUtils.chmod(0o755, plugin)
+      config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+      kube_config_with_exec(
+        "apiVersion" => "client.authentication.k8s.io/v1",
+        "command" => plugin
+      ).configure(config, "c", allow_exec: true)
+
+      expect(config.api_key["BearerToken"]).to eq("Bearer kube-token")
+      expect(config.api_key["authorization"]).to eq("Bearer kube-token")
+      expect(config.host).to eq("example.invalid:443")
+      expect(config.scheme).to eq("https")
+    end
+
+    it "uses the exec certificate and key after HTTPS initialization" do
+      plugin = File.join(tmpdir, "certificate plugin")
+      File.write(plugin, <<~SCRIPT)
+        #!/bin/sh
+        echo '{"status":{"clientCertificateData":"CERT","clientKeyData":"KEY"}}'
+      SCRIPT
+      FileUtils.chmod(0o755, plugin)
+      config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+      kube_config_with_exec(
+        "apiVersion" => "client.authentication.k8s.io/v1",
+        "command" => plugin
+      ).configure(config, allow_exec: true)
+
+      request = Kubernetes::ApiClient.new(config).build_request(:get, "/api")
+
+      expect(request.base_url).to eq("https://example.invalid:443/api")
+      expect(File.read(request.options[:sslcert])).to eq("CERT")
+      expect(File.read(request.options[:sslkey])).to eq("KEY")
+    end
+
+    it "raises ConfigError with installHint when the plugin cannot run" do
+      config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+      expect do
+        kube_config_with_exec(
+          "apiVersion" => "client.authentication.k8s.io/v1",
+          "command" => "kruby-definitely-missing",
+          "installHint" => "install it"
+        ).configure(config, "c", allow_exec: true)
+      end.to raise_error(Kubernetes::ConfigError, /installHint: install it/)
     end
   end
 end

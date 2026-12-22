@@ -2,37 +2,37 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-12-21 14:48:49 UTC
+生成時刻: 2026-12-22 05:43:37 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
 
-- `feature/patch-default-content-type` 上の staged changes を引き継ぐための handoff スナップショットです。
+- `fix/172-exec-ownership-and-errors` 上の staged changes を引き継ぐための handoff スナップショットです。
 - issue / ticket / spec などの意図は自動取得できないため、必要ならこのファイルに追記してください。
 
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `387277c351a889dbd480c9ade7117cdd7fecce87` (`fix: ignore leading whitespace in patch body reconciliation (#163)`)
+- 基点の `HEAD`: `30bed9adbb144665c7a9f956bee914cb075468ae` (`fix: require explicit opt-in for kubeconfig exec plugins`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
 
-- `kubernetes/lib/kubernetes/api_client.rb`: staged modification.
-- `kubernetes/spec/api_client_patch_content_type_spec.rb`: staged modification.
+- `kubernetes/lib/kubernetes/config/exec_credential.rb`: staged modification.
+- `kubernetes/spec/config/exec_credential_spec.rb`: staged modification.
 
 ## 4. Branch / Commit
 
-- Branch: `feature/patch-default-content-type`
-- Base HEAD: `387277c351a889dbd480c9ade7117cdd7fecce87`
+- Branch: `fix/172-exec-ownership-and-errors`
+- Base HEAD: `30bed9adbb144665c7a9f956bee914cb075468ae`
 - Recent commits:
 
 ```text
-387277c fix: ignore leading whitespace in patch body reconciliation (#163)
-89d7c47 fix: default patch Content-Type to strategic merge patch (#163)
-cca10b9 release: prepare 1.36.7.1 (#159)
-9b2210b release: prepare 1.36.5.3 (#158)
-df083ea chore(deps-dev): bump addressable from 2.9.1 to 2.10.0 in /kubernetes (#157)
+30bed9a fix: require explicit opt-in for kubeconfig exec plugins
+67e0866 fix: keep exec certificate pairs alive for outstanding requests
+158b0b6 fix: hyphenated ExecCredential cluster fields and stable PEM paths
+1092c19 Merge remote-tracking branch 'origin/master' into feature/exec-credential-plugin
+ee2e48b fix: default patch Content-Type to strategic merge patch (#163) (#171)
 ```
 
 ## 5. Commands Run
@@ -41,9 +41,9 @@ df083ea chore(deps-dev): bump addressable from 2.9.1 to 2.10.0 in /kubernetes (#
 - `git diff --cached --stat --no-renames -- . ':(exclude)docs/handoff.md'`: staged diff size summary.
 
 ```text
- kubernetes/lib/kubernetes/api_client.rb               | 13 ++++++++++++-
- kubernetes/spec/api_client_patch_content_type_spec.rb | 16 ++++++++++++++++
- 2 files changed, 28 insertions(+), 1 deletion(-)
+ .../lib/kubernetes/config/exec_credential.rb       | 13 ++++++--
+ kubernetes/spec/config/exec_credential_spec.rb     | 35 ++++++++++++++++++++--
+ 2 files changed, 42 insertions(+), 6 deletions(-)
 ```
 
 ## 6. Verification

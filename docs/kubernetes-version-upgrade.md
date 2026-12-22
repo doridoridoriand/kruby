@@ -40,7 +40,7 @@ export CLIENT_VERSION="1.xx.0"
 
 ## 3. Regenerate from Kubernetes OpenAPI
 
-Run from repository root:
+Start with the manual files committed so you can compare them after generation. Run from the repository root:
 
 ```bash
 ${GEN_REPO_BASE}/openapi/ruby.sh kubernetes settings
@@ -52,14 +52,16 @@ Notes:
 
 ## 4. Keep manual files (must-do)
 
-The following files are maintained manually and must be restored after generation:
+Keep the hand-maintained files in `kubernetes/lib/kubernetes/` as the source of truth. The copies in `kubernetes/src/` are stale. Copying them over `lib` removes exec credential support, per-configuration token refresh, and other client changes.
+
+After generation, review changes against the revision you started from:
 
 ```bash
-cp kubernetes/src/kubernetes/config/error.rb kubernetes/lib/kubernetes/config/error.rb
-cp kubernetes/src/kubernetes/config/incluster_config.rb kubernetes/lib/kubernetes/config/incluster_config.rb
-cp kubernetes/src/kubernetes/config/kube_config.rb kubernetes/lib/kubernetes/config/kube_config.rb
-cp kubernetes/src/kubernetes/utils.rb kubernetes/lib/kubernetes/utils.rb
+git diff HEAD -- kubernetes/lib/kubernetes/config/ \
+  kubernetes/lib/kubernetes/{api_client,configuration,loader,utils,watch}.rb
 ```
+
+`kubernetes/.openapi-generator-ignore` protects `lib/kubernetes/config/*` from the generator. Check that these files are unchanged. For the other files, preserve manual changes to authentication, retries, patch Content-Type selection, version checks, and watch reconnection when incorporating generated updates.
 
 Confirm `kubernetes/lib/kubernetes.rb` still requires utils:
 
@@ -121,7 +123,7 @@ If local Ruby/Bundler versions are incompatible with this repo, run tests in a c
 
 - `settings` updated to target branch/version.
 - Generated files updated (`kubernetes/lib`, `kubernetes/docs`, `kubernetes/swagger.json`).
-- Manual files restored from `kubernetes/src`.
+- Hand-maintained files in `kubernetes/lib/kubernetes/` reviewed and manual changes preserved.
 - `kubernetes/.openapi-generator/swagger.json.sha256` matches current `swagger.json`.
 - `kubernetes/lib/kubernetes/version.rb` has expected version.
 - `kubernetes/.travis.yml` gem install target matches `CLIENT_VERSION`.
