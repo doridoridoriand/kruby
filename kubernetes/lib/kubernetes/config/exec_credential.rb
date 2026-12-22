@@ -96,8 +96,14 @@ module Kubernetes
     # Runs the plugin (or returns the cached credential) and applies it to the
     # attached configuration when the cached credential is missing or expired.
     def configure(configuration)
-      configuration.exec_credential = self
       @mutex.synchronize do
+        # A provider manages the token and PEM files of a single configuration.
+        # Check ownership before the setter can detach another provider.
+        if @configuration && !@configuration.equal?(configuration)
+          raise ConfigError, 'exec: credential provider is already attached to another configuration'
+        end
+
+        configuration.exec_credential = self
         @configuration = configuration
         expired? ? refresh : apply_to_configuration(@status)
       end
@@ -272,8 +278,9 @@ module Kubernetes
       end
 
       status
-    rescue JSON::ParserError => e
-      raise ConfigError, "exec: credential plugin returned invalid JSON: #{e.message}"
+    rescue JSON::ParserError
+      # The parser exception can contain credentials from the rejected input.
+      raise ConfigError, 'exec: credential plugin returned invalid JSON', cause: nil
     end
 
     def parse_expiration(value)

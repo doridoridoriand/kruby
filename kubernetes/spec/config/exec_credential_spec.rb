@@ -138,13 +138,19 @@ RSpec.describe Kubernetes::ExecCredential do
       end.to raise_error(Kubernetes::ConfigError, /exited with status 3.*stderr: boom/m)
     end
 
-    it "raises a ConfigError when the plugin emits invalid JSON" do
-      plugin = write_plugin("garbage", "#!/bin/sh\necho 'not-json'")
+    it "omits malformed plugin output from the error and its cause" do
+      plugin = write_plugin("garbage", <<~SCRIPT)
+        #!/bin/sh
+        echo '{"status":{"token":TEST_TOKEN}}'
+      SCRIPT
       provider = trusted_provider(spec_for(plugin))
 
       expect do
         provider.configure(configuration)
-      end.to raise_error(Kubernetes::ConfigError, /invalid JSON/)
+      end.to raise_error(Kubernetes::ConfigError, "exec: credential plugin returned invalid JSON") do |error|
+        expect(error.cause).to be_nil
+        expect(error.full_message).not_to include("TEST_TOKEN")
+      end
     end
   end
 
@@ -297,6 +303,29 @@ RSpec.describe Kubernetes::ExecCredential do
         #!/bin/sh
         echo '{"status":{"token":"token-#{version}","clientCertificateData":"CERT-#{version}","clientKeyData":"KEY-#{version}"}}'
       SCRIPT
+    end
+
+    it "rejects attaching a provider to a second configuration without changing either client" do
+      provider = trusted_provider(spec_for(certificate_plugin(1)))
+      provider.configure(configuration)
+      paths = [configuration.cert_file, configuration.key_file]
+      other = Kubernetes::Configuration.new { |c| c.logger = nil }
+      other_provider = trusted_provider(spec_for(token_plugin("other", "other-token")))
+      other_provider.configure(other)
+
+      expect { provider.configure(other) }
+        .to raise_error(Kubernetes::ConfigError, /already attached to another configuration/)
+
+      expect(configuration.exec_credential).to equal(provider)
+      expect([configuration.cert_file, configuration.key_file]).to eq(paths)
+      expect(paths.map { |path| File.read(path) }).to eq(%w[CERT-1 KEY-1])
+      expect(other.exec_credential).to equal(other_provider)
+
+      certificate_plugin(2)
+      provider.handle_unauthorized
+      provider.refresh_if_needed!
+      expect(configuration.api_key["BearerToken"]).to eq("Bearer token-2")
+      expect(other.api_key["BearerToken"]).to eq("Bearer other-token")
     end
 
     it "keeps each queued request's pair across refreshes until the last request completes" do
