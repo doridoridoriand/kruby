@@ -2,7 +2,7 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-12-23 08:07:36 UTC
+生成時刻: 2026-12-23 08:12:00 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
@@ -13,42 +13,26 @@
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `d0c9b3ea091ac045905f631fb0b6f898529157d5` (`Revert "fix: invalidate cached exec credentials after 401 on the watch path (#161)"`)
+- 基点の `HEAD`: `8316fd7389fd8ed1984c969cd5c71707f1e9aeca` (`Merge origin/master after exec credential support (#172)`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
 
-- `DOCUMENTATION_JA.md`: staged modification.
-- `README.md`: staged modification.
-- `docs/kubernetes-version-upgrade.md`: staged modification.
-- `kubernetes/README.md`: staged modification.
-- `kubernetes/Rakefile`: staged modification.
-- `kubernetes/lib/kubernetes/api_client.rb`: staged modification.
-- `kubernetes/lib/kubernetes/config/exec_credential.rb`: staged addition.
-- `kubernetes/lib/kubernetes/config/incluster_config.rb`: staged modification.
-- `kubernetes/lib/kubernetes/config/kube_config.rb`: staged modification.
-- `kubernetes/lib/kubernetes/configuration.rb`: staged modification.
-- `kubernetes/lib/kubernetes/utils.rb`: staged modification.
-- `kubernetes/spec/auth_spec.rb`: staged modification.
-- `kubernetes/spec/config/exec_credential_spec.rb`: staged addition.
-- `kubernetes/spec/config/incluster_config_spec.rb`: staged modification.
-- `kubernetes/spec/config/kube_config_spec.rb`: staged modification.
-- `kubernetes/spec/configuration_spec.rb`: staged modification.
-- `kubernetes/spec/support/changed_spec_selector.rb`: staged modification.
-- `kubernetes/spec/utils_spec.rb`: staged modification.
+- `kubernetes/lib/kubernetes/watch.rb`: staged modification.
+- `kubernetes/spec/watch_edge_cases_spec.rb`: staged modification.
 
 ## 4. Branch / Commit
 
 - Branch: `fix/173-watch-resume-review`
-- Base HEAD: `d0c9b3ea091ac045905f631fb0b6f898529157d5`
+- Base HEAD: `8316fd7389fd8ed1984c969cd5c71707f1e9aeca`
 - Recent commits:
 
 ```text
+8316fd7 Merge origin/master after exec credential support (#172)
+b62cf81 feat: support kubeconfig exec credential plugins (#160) (#172)
 d0c9b3e Revert "fix: invalidate cached exec credentials after 401 on the watch path (#161)"
 e925884 fix: invalidate cached exec credentials after 401 on the watch path (#161)
 7f72ece Merge remote-tracking branch 'origin/master' into feature/watch-auto-resume
-ee2e48b fix: default patch Content-Type to strategic merge patch (#163) (#171)
-4e21ed3 fix: terminal ERROR events stop the watch; reset budget only in resume mode (#161)
 ```
 
 ## 5. Commands Run
@@ -57,25 +41,9 @@ ee2e48b fix: default patch Content-Type to strategic merge patch (#163) (#171)
 - `git diff --cached --stat --no-renames -- . ':(exclude)docs/handoff.md'`: staged diff size summary.
 
 ```text
- DOCUMENTATION_JA.md                                |  10 +
- README.md                                          |  10 +
- docs/kubernetes-version-upgrade.md                 |  16 +-
- kubernetes/README.md                               |  10 +
- kubernetes/Rakefile                                |   1 +
- kubernetes/lib/kubernetes/api_client.rb            |  19 +-
- .../lib/kubernetes/config/exec_credential.rb       | 337 ++++++++++++
- .../lib/kubernetes/config/incluster_config.rb      |  41 +-
- kubernetes/lib/kubernetes/config/kube_config.rb    |  71 ++-
- kubernetes/lib/kubernetes/configuration.rb         |  28 +-
- kubernetes/lib/kubernetes/utils.rb                 |  15 +-
- kubernetes/spec/auth_spec.rb                       |  91 ++++
- kubernetes/spec/config/exec_credential_spec.rb     | 571 +++++++++++++++++++++
- kubernetes/spec/config/incluster_config_spec.rb    |  76 ++-
- kubernetes/spec/config/kube_config_spec.rb         | 187 ++++++-
- kubernetes/spec/configuration_spec.rb              |  38 ++
- kubernetes/spec/support/changed_spec_selector.rb   |   5 +
- kubernetes/spec/utils_spec.rb                      |  75 +++
- 18 files changed, 1540 insertions(+), 61 deletions(-)
+ kubernetes/lib/kubernetes/watch.rb       | 151 ++++++++++++++++++++-----------
+ kubernetes/spec/watch_edge_cases_spec.rb | 119 +++++++++++++++++++++++-
+ 2 files changed, 216 insertions(+), 54 deletions(-)
 ```
 
 ## 6. Verification

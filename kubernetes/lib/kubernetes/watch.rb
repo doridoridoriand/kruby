@@ -13,6 +13,7 @@
 # limitations under the License.
 
 require 'json'
+require 'time'
 require 'uri'
 
 # The Kubernetes module encapsulates the Kubernetes client for Ruby
@@ -23,17 +24,64 @@ module Kubernetes
     MAX_RECONNECT_ATTEMPTS = 3
     RECONNECT_BACKOFF_SECONDS = 1.0
 
+    # Each connection loop owns its checkpoint. Synthetic ADDED events can
+    # arrive in any version order and cannot serve as list checkpoints.
+    class Cursor
+      def initialize(path, version, resume:)
+        uri = URI.parse(path)
+        @path = uri.path
+        @query = URI.decode_www_form(uri.query.to_s).to_h
+        @query['watch'] = 'true'
+        url_version = @query.delete('resourceVersion')
+        @resume = resume
+        reset(version || url_version)
+      end
+
+      def reset(version = nil)
+        @version = version
+        initial = @query['sendInitialEvents']
+        @snapshot = @resume && (initial == 'true' || (initial.nil? && ['', '0'].include?(version.to_s)))
+      end
+
+      def advance(event, version)
+        return if version.to_s.empty?
+
+        return if @snapshot && !snapshot_complete?(event)
+
+        @snapshot = false
+        @version = version
+      end
+
+      def url
+        query = @query.dup
+        if @resume && !@snapshot && query['sendInitialEvents'] == 'true'
+          query.delete('sendInitialEvents')
+          query.delete('resourceVersionMatch')
+        end
+        query['resourceVersion'] = @version if @version
+        "#{@path}?#{URI.encode_www_form(query).gsub('+', '%20')}"
+      end
+
+      private
+
+      def snapshot_complete?(event)
+        # A live change also establishes that synthetic additions have
+        # finished on streams where the server does not send bookmarks.
+        return true if %w[MODIFIED DELETED].include?(event['type'])
+        return false unless event['type'] == 'BOOKMARK'
+        return true unless @query['sendInitialEvents'] == 'true'
+
+        event.dig('object', 'metadata', 'annotations', 'k8s.io/initial-events-end') == 'true'
+      end
+    end
+    private_constant :Cursor
+
     def initialize(client)
       @client = client
     end
 
     def make_url(path, resource_version)
-      uri = URI.parse(path)
-      query = URI.decode_www_form(uri.query || '').to_h
-      query['watch'] = 'true'
-      query['resourceVersion'] = resource_version if resource_version
-      query_string = query.map { |k, v| "#{URI.encode_www_form_component(k).gsub('+', '%20')}=#{URI.encode_www_form_component(v).gsub('+', '%20')}" }.join('&')
-      "#{uri.path}?#{query_string}"
+      Cursor.new(path, resource_version, resume: false).url
     end
 
     # Connects to a watch endpoint and yields every event.
@@ -42,7 +90,7 @@ module Kubernetes
     # failures and 410 Gone events only, and the final response is returned
     # once the stream ends — the pre-existing behavior.
     #
-    # With resume: true the watch reconnects from the last observed
+    # With resume: true the watch reconnects from the last safe
     # resourceVersion (including BOOKMARK events) after clean stream ends and
     # server errors, with exponential backoff. Retry-After hints from the
     # server (header or Status body) are honored as a lower bound on the
@@ -51,25 +99,22 @@ module Kubernetes
     # is enforced, so long-lived watches survive intermittent errors. ERROR
     # events do not count as progress: retryable ones (429/5xx) consume the
     # failure budget and non-retryable ones end the watch with an ApiError.
-    # Non-retriable HTTP errors (4xx other than 429) end the watch and return
-    # the response.
+    # HTTP 410 resets the checkpoint. Other 4xx responses except 429 end
+    # the watch and return the response.
     #
-    # Resumption semantics: the watch resumes from the resourceVersion of the
-    # last delivered event. Without an initial list checkpoint, a stream that
-    # is interrupted mid initial-snapshot (before the first bookmark or list
-    # state) may skip events not yet delivered; for full consistency combine
-    # a list call with a watch from the listed resourceVersion (this is what
-    # the informer builds on).
+    # In resume mode, an incomplete initial snapshot restarts from its
+    # original parameters. This can repeat ADDED events. To start from a
+    # known checkpoint, pass a list's resourceVersion. Request bookmarks
+    # with allowWatchBookmarks=true so idle streams can advance as well.
     def connect(path, resource_version = nil, resume: false, &_block)
-      current_resource_version = resource_version
+      cursor = Cursor.new(path, resource_version, resume: resume)
       failure_attempts = 0
 
       loop do
         reconnect_requested = false
         error_events = []
         opts = { auth_names: ['BearerToken'] }
-        url = make_url(path, current_resource_version)
-        request = @client.build_request('GET', url, opts)
+        request = @client.build_request('GET', cursor.url, opts)
         last = ''
         error_chunks = +''
         events_yielded = 0
@@ -86,13 +131,12 @@ module Kubernetes
 
         process_event = lambda do |part|
           return if part.nil? || part.strip.empty?
-          return unless streaming
+          return unless streaming && !reconnect_requested
 
           event = parse_event(part)
           return unless event
 
           if watch_reset_event?(event)
-            current_resource_version = nil
             reconnect_requested = true
             next
           end
@@ -103,7 +147,7 @@ module Kubernetes
             next
           end
 
-          current_resource_version = extract_resource_version(event) || current_resource_version
+          cursor.advance(event, extract_resource_version(event))
           events_yielded += 1
           yield event
         end
@@ -127,22 +171,21 @@ module Kubernetes
         # watch immediately instead of entering the retry loop.
         raise_terminal_watch_error(response, reason, error_events) if reason == :terminal_error
 
-        # A stream that delivered real events (not ERROR ones) made progress:
-        # reset the failure budget before enforcing the retry limit. The
-        # budget reset only applies in resume mode; with resume: false the
-        # three-reconnect exhaustion behaves as before.
-        failure_attempts = 0 if resume && events_yielded.positive?
-
-        if reason == :resume
-          sleep retry_after_seconds(response, reconnect_backoff_seconds(0), error_chunks)
-        else
+        # A clean idle stream also breaks a run of consecutive failures.
+        failure_attempts = 0 if resume && (events_yielded.positive? || reason == :resume)
+        backoff = reconnect_backoff_seconds(failure_attempts)
+        unless reason == :resume
           if failure_attempts >= MAX_RECONNECT_ATTEMPTS
-            raise_terminal_watch_error(response, reconnect_requested ? :reset : reason, error_events, error_chunks)
+            raise_terminal_watch_error(response, reason, error_events, error_chunks)
           end
 
           failure_attempts += 1
-          sleep retry_after_seconds(response, reconnect_backoff_seconds(failure_attempts - 1), error_chunks) if reason != :reset
+          if reason == :reset
+            cursor.reset
+            next
+          end
         end
+        sleep retry_after_seconds(response, backoff, error_chunks, error_events)
       end
     end
 
@@ -188,6 +231,7 @@ module Kubernetes
       code = response.code.to_i
       return :transport if response.timed_out? || code.zero?
       return nil unless resume
+      return :reset if code == 410
 
       if code.between?(200, 299)
         # A receive failure after the headers leaves the response unsuccessful
@@ -231,25 +275,26 @@ module Kubernetes
       error_events.find { |event| terminal_error_event?([event]) }
     end
 
-    # Honors server-provided Retry-After hints (header or Status body) as a
-    # lower bound on the reconnect delay, mirroring ApiClient#retry_interval_seconds.
-    # Typhoeus leaves response.body empty when an on_body callback consumed
-    # the stream, so the non-streaming error chunks are passed in for the
-    # Status-body hint.
-    def retry_after_seconds(response, fallback_seconds, error_body = nil)
-      hint = response_retry_after(response, error_body)
-      return fallback_seconds unless hint
-
-      [fallback_seconds, hint].max
+    # Typhoeus may leave response.body empty after on_body. Both captured
+    # HTTP error bodies and ERROR events in a 2xx stream can carry hints.
+    def retry_after_seconds(response, backoff, error_body, error_events)
+      headers = response.headers if response.respond_to?(:headers)
+      header = headers && (headers['Retry-After'] || headers['retry-after'])
+      hints = [backoff, parse_retry_after_header(header)]
+      hints << status_retry_after(response_body_for(response, error_body))
+      error_events.each { |event| hints << retry_after_hint(event['object']) }
+      hints.compact.max
     end
 
-    def response_retry_after(response, error_body = nil)
-      return nil unless response.respond_to?(:headers)
+    def parse_retry_after_header(value)
+      return if value.nil?
 
-      headers = response.headers || {}
-      header_value = headers['Retry-After'] || headers['retry-after']
-      hint = header_value.to_s.match?(/\A\d+\z/) ? header_value.to_i : nil
-      hint || status_retry_after(response_body_for(response, error_body))
+      value = value.to_s.strip
+      return value.to_i if value.match?(/\A\d+\z/)
+
+      [Time.httpdate(value) - Time.now, 0.0].max
+    rescue ArgumentError
+      nil
     end
 
     def response_body_for(response, error_body)
@@ -262,11 +307,15 @@ module Kubernetes
     def status_retry_after(body)
       return nil if body.nil? || body.empty?
 
-      status = JSON.parse(body)
-      retry_after = status.dig('details', 'retryAfterSeconds') if status.is_a?(Hash)
-      retry_after && retry_after.to_s.match?(/\A\d+\z/) ? retry_after.to_i : nil
+      retry_after_hint(JSON.parse(body))
     rescue JSON::ParserError
       nil
+    end
+
+    def retry_after_hint(status)
+      details = status['details'] if status.is_a?(Hash)
+      seconds = details['retryAfterSeconds'] if details.is_a?(Hash)
+      seconds.to_i if seconds.to_s.match?(/\A\d+\z/)
     end
 
     def reconnect_backoff_seconds(reconnect_attempt)
