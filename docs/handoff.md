@@ -2,37 +2,37 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-12-22 05:43:37 UTC
+生成時刻: 2026-12-23 08:12:00 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
 
-- `fix/172-exec-ownership-and-errors` 上の staged changes を引き継ぐための handoff スナップショットです。
+- `fix/173-watch-resume-review` 上の staged changes を引き継ぐための handoff スナップショットです。
 - issue / ticket / spec などの意図は自動取得できないため、必要ならこのファイルに追記してください。
 
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `30bed9adbb144665c7a9f956bee914cb075468ae` (`fix: require explicit opt-in for kubeconfig exec plugins`)
+- 基点の `HEAD`: `8316fd7389fd8ed1984c969cd5c71707f1e9aeca` (`Merge origin/master after exec credential support (#172)`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
 
-- `kubernetes/lib/kubernetes/config/exec_credential.rb`: staged modification.
-- `kubernetes/spec/config/exec_credential_spec.rb`: staged modification.
+- `kubernetes/lib/kubernetes/watch.rb`: staged modification.
+- `kubernetes/spec/watch_edge_cases_spec.rb`: staged modification.
 
 ## 4. Branch / Commit
 
-- Branch: `fix/172-exec-ownership-and-errors`
-- Base HEAD: `30bed9adbb144665c7a9f956bee914cb075468ae`
+- Branch: `fix/173-watch-resume-review`
+- Base HEAD: `8316fd7389fd8ed1984c969cd5c71707f1e9aeca`
 - Recent commits:
 
 ```text
-30bed9a fix: require explicit opt-in for kubeconfig exec plugins
-67e0866 fix: keep exec certificate pairs alive for outstanding requests
-158b0b6 fix: hyphenated ExecCredential cluster fields and stable PEM paths
-1092c19 Merge remote-tracking branch 'origin/master' into feature/exec-credential-plugin
-ee2e48b fix: default patch Content-Type to strategic merge patch (#163) (#171)
+8316fd7 Merge origin/master after exec credential support (#172)
+b62cf81 feat: support kubeconfig exec credential plugins (#160) (#172)
+d0c9b3e Revert "fix: invalidate cached exec credentials after 401 on the watch path (#161)"
+e925884 fix: invalidate cached exec credentials after 401 on the watch path (#161)
+7f72ece Merge remote-tracking branch 'origin/master' into feature/watch-auto-resume
 ```
 
 ## 5. Commands Run
@@ -41,9 +41,9 @@ ee2e48b fix: default patch Content-Type to strategic merge patch (#163) (#171)
 - `git diff --cached --stat --no-renames -- . ':(exclude)docs/handoff.md'`: staged diff size summary.
 
 ```text
- .../lib/kubernetes/config/exec_credential.rb       | 13 ++++++--
- kubernetes/spec/config/exec_credential_spec.rb     | 35 ++++++++++++++++++++--
- 2 files changed, 42 insertions(+), 6 deletions(-)
+ kubernetes/lib/kubernetes/watch.rb       | 151 ++++++++++++++++++++-----------
+ kubernetes/spec/watch_edge_cases_spec.rb | 119 +++++++++++++++++++++++-
+ 2 files changed, 216 insertions(+), 54 deletions(-)
 ```
 
 ## 6. Verification
