@@ -25,8 +25,8 @@ module Kubernetes
     RECONNECT_BACKOFF_SECONDS = 1.0
 
     # Carries the request plan captured from a generated list operation:
-    # the resource path, query parameters and the response type.
-    RequestPlan = Struct.new(:http_method, :path, :query_params, :return_type, keyword_init: true)
+    # the resource path, query parameters, headers and response type.
+    RequestPlan = Struct.new(:http_method, :path, :query_params, :header_params, :return_type, keyword_init: true)
 
     # Raised by the capturing probe client once a generated operation has
     # built its request, before any HTTP traffic happens.
@@ -121,7 +121,9 @@ module Kubernetes
     # original parameters. This can repeat ADDED events. To start from a
     # known checkpoint, pass a list's resourceVersion. Request bookmarks
     # with allowWatchBookmarks=true so idle streams can advance as well.
-    def connect(path, resource_version = nil, resume: false, &_block)
+    # Per-call headers are sent on every connection alongside fresh client
+    # credentials, so reconnecting preserves the requested identity.
+    def connect(path, resource_version = nil, resume: false, header_params: nil, &_block)
       cursor = Cursor.new(path, resource_version, resume: resume)
       failure_attempts = 0
 
@@ -129,6 +131,7 @@ module Kubernetes
         reconnect_requested = false
         error_events = []
         opts = { auth_names: ['BearerToken'] }
+        opts[:header_params] = header_params if header_params
         request = @client.build_request('GET', cursor.url, opts)
         last = ''
         error_chunks = +''
@@ -214,7 +217,7 @@ module Kubernetes
     #   end
     #
     # Options beyond the generated operation's parameters:
-    # - resume: auto-resume from the last resourceVersion (default true)
+    # - resume: auto-resume from the last safe resourceVersion (default true)
     # - deserialize: build the item model for each event (default false)
     # - watch_resource_version: explicit initial resourceVersion override
     #
@@ -231,18 +234,17 @@ module Kubernetes
         raise ArgumentError, "watch.stream requires a GET list operation, got #{plan.http_method.inspect}"
       end
 
-      query = plan.query_params.dup
-      query[:watch] = true
-      query[:allowWatchBookmarks] = true unless query.key?(:allowWatchBookmarks)
-      # The initial resourceVersion is passed only through connect's argument
-      # so a 410 reset can clear it; leaving it embedded in the URL would
-      # request the same expired version on every reset. The delete runs
-      # unconditionally before the override so a list operation's
-      # resource_version kwarg can never linger next to watch_resource_version.
-      initial_resource_version = query.delete(:'resourceVersion')
+      # Generated options use symbols, but query_params can also contain strings.
+      query = plan.query_params.transform_keys(&:to_s)
+      query['watch'] = true
+      query['allowWatchBookmarks'] = true unless query.key?('allowWatchBookmarks')
+      # Keep the starting version out of the URL so a 410 can clear it,
+      # even when the caller overrides the list operation's version.
+      initial_resource_version = query.delete('resourceVersion')
       initial_resource_version = watch_resource_version if watch_resource_version
 
-      connect(build_watch_url(plan.path, query), initial_resource_version, resume: resume) do |event|
+      connect(build_watch_url(plan.path, query), initial_resource_version,
+              resume: resume, header_params: plan.header_params) do |event|
         block.call(present_event(event, plan, deserialize: deserialize))
       end
     end
@@ -272,6 +274,9 @@ module Kubernetes
         raise ArgumentError, 'watch.stream requires a generated API instance or class'
       end
 
+      # Generated operations populate these hashes in place.
+      opts[:header_params] = opts[:header_params].dup if opts[:header_params]
+      opts[:query_params] = opts[:query_params].dup if opts[:query_params]
       api_instance.api_client = self.class.probe_client(api_instance.api_client.config)
       api_instance.public_send(method_name, *args, **opts)
     rescue RequestCaptured => e
@@ -288,6 +293,7 @@ module Kubernetes
               http_method: http_method,
               path: path,
               query_params: opts[:query_params] || {},
+              header_params: opts[:header_params],
               return_type: opts[:return_type]
             )
           )

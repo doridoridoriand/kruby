@@ -89,6 +89,49 @@ RSpec.describe Kubernetes::Watch, "#stream" do
     )
   end
 
+  it "sends per-call impersonation headers with client credentials on every connection" do
+    config.api_key["BearerToken"] = "Bearer test-token"
+    headers = { "Impersonate-User" => "tenant-a", "Impersonate-Group" => "readers" }
+    request = stub_request(:get, "https://k8s.example.com/api/v1/namespaces/default/pods")
+              .with(query: { "watch" => "true", "allowWatchBookmarks" => "true" },
+                    headers: headers.merge("Accept" => "application/json", "Authorization" => "Bearer test-token"))
+              .to_return({ status: 503, body: "" }, { status: 403, body: "" })
+
+    response = watch.stream(core_api, :list_namespaced_pod, "default", header_params: headers) { |_e| nil }
+
+    expect(response.code).to eq(403)
+    expect(request).to have_been_requested.twice
+    expect(headers.keys).to contain_exactly("Impersonate-User", "Impersonate-Group")
+    expect(client.default_headers).not_to have_key("Impersonate-User")
+  end
+
+  it "clears a string-keyed version on 410 while preserving disabled bookmarks and selectors" do
+    captured = stub_watch_requests(
+      Fakes::FakeWatchRequest.new(chunks: [JSON.generate(type: "ERROR", object: { code: 410 })],
+                                  response: Fakes::FakeResponse.new(code: 200)),
+      Fakes::FakeWatchRequest.new(chunks: [], response: Fakes::FakeResponse.new(code: 403))
+    )
+    query = { "resourceVersion" => "42", "allowWatchBookmarks" => false, "labelSelector" => "app=web" }
+
+    watch.stream(core_api, :list_namespaced_pod, "default", query_params: query) { |_e| nil }
+
+    expected = { "watch" => "true", "allowWatchBookmarks" => "false", "labelSelector" => "app=web" }
+    expect(captured.map { |url| query_of(url) }).to eq([expected.merge("resourceVersion" => "42"), expected])
+  end
+
+  it "applies generated options to copies of caller-supplied parameters" do
+    captured = stub_watch_requests(
+      Fakes::FakeWatchRequest.new(chunks: [], response: Fakes::FakeResponse.new(code: 403))
+    )
+    query = { "resourceVersion" => "42", "allowWatchBookmarks" => true }.freeze
+    headers = { "Impersonate-User" => "tenant-a" }.freeze
+
+    watch.stream(core_api, :list_namespaced_pod, "default", header_params: headers, query_params: query,
+                 allow_watch_bookmarks: false, resource_version: "57", watch_resource_version: "63") { |_e| nil }
+
+    expect(query_of(captured.first)).to include("resourceVersion" => "63", "allowWatchBookmarks" => "false")
+  end
+
   it "yields raw Hash events by default and keeps streaming until the block stops" do
     stub_watch_requests(
       Fakes::FakeWatchRequest.new(chunks: [pod_event("ADDED", "nginx", "10")], response: Fakes::FakeResponse.new(code: 200))
