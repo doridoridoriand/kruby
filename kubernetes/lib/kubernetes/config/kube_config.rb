@@ -20,6 +20,7 @@ require 'uri'
 require 'kubernetes/api_client'
 require 'kubernetes/configuration'
 require 'kubernetes/config/error'
+require 'kubernetes/config/exec_credential'
 require 'kubernetes/utils'
 
 module Kubernetes
@@ -29,6 +30,7 @@ module Kubernetes
   class KubeConfig
     KUBE_CONFIG_DEFAULT_LOCATION = File.expand_path('~/.kube/config')
     AUTH_KEY = 'authorization'.freeze
+    BEARER_TOKEN_KEY = 'BearerToken'.freeze
 
     class << self
       def list_context_names(config_file = KUBE_CONFIG_DEFAULT_LOCATION)
@@ -62,19 +64,77 @@ module Kubernetes
       end
     end
 
-    def configure(configuration, context_name = nil)
+    def configure(configuration, context_name = nil, allow_exec: false)
       context = context_name ? find_context(context_name) : current_context
       return unless context
 
       user = context['user'] || {}
       cluster = context['cluster'] || {}
 
-      configuration.tap do |c|
-        c.api_key[AUTH_KEY] = user[AUTH_KEY] if user[AUTH_KEY]
+      # Check permission before reading plugin-specific cluster data or
+      # replacing credentials on a configuration that may already be in use.
+      if user['exec']
+        provider = ExecCredential.new(resolved_exec_command(user['exec']), allow_exec: allow_exec) do
+          exec_cluster_info(cluster, user)
+        end
+      end
 
+      configuration.tap do |c|
+        # Credentials are scoped to the configuration instance: switching
+        # contexts or auth styles must not leave a stale provider attached,
+        # and a reused configuration must not carry the previous context's
+        # bearer header to the newly selected server.
+        c.exec_credential = nil
+        c.in_cluster_credential = nil
+        c.api_key.delete('authorization')
+        c.api_key.delete('BearerToken')
+        c.api_key_prefix.delete('BearerToken')
+
+        # Apply static TLS settings before installing any exec certificates.
         init_server(cluster, user, c)
+        if provider
+          provider.configure(c)
+        elsif (header_value = user[AUTH_KEY])
+          c.install_bearer_header!(header_value)
+        end
       end
     end
+
+    private
+
+    # Relative exec plugin paths are resolved against the kubeconfig
+    # directory, matching kubectl; bare command names stay on PATH.
+    def resolved_exec_command(spec)
+      spec = spec.dup
+      command = spec['command']
+      if @path && command && command.include?(File::SEPARATOR) && !command.start_with?(File::SEPARATOR)
+        spec['command'] = File.expand_path(command, File.expand_path(base_path))
+      end
+      spec
+    end
+
+    # Cluster information for KUBERNETES_EXEC_INFO, only provided when the
+    # kubeconfig exec spec opts in via provideClusterInfo. Field names follow
+    # the clientauthentication API (hyphenated, as serialized by client-go's
+    # ExecCredentialSpec; see kubernetes.io/docs/reference/config-api/
+    # client-authentication.v1).
+    def exec_cluster_info(cluster, user)
+      return nil unless user.dig('exec', 'provideClusterInfo')
+
+      cluster_info = {
+        'server' => cluster['server'],
+        'insecure-skip-tls-verify' => cluster['insecure-skip-tls-verify'] ? true : false
+      }
+      cluster_info['tls-server-name'] = cluster['tls-server-name'] if cluster['tls-server-name']
+      cluster_info['proxy-url'] = cluster['proxy-url'] if cluster['proxy-url']
+      if cluster['certificate-authority']
+        cluster_info['certificate-authority-data'] = Base64.strict_encode64(File.read(cluster['certificate-authority']))
+      end
+      extension = cluster['extensions']&.find { |entry| entry['name'] == 'client.authentication.k8s.io/exec' }
+      cluster_info['config'] = extension['extension'] if extension
+      cluster_info
+    end
+  public
 
     def init_server(cluster, user, config)
       return unless (server = cluster['server'])
@@ -118,6 +178,11 @@ module Kubernetes
         Kubernetes.create_temp_file_and_set(user, 'client-key')
         user['client-certificate'] = resolve_path(user['client-certificate'])
         user['client-key'] = resolve_path(user['client-key'])
+        # exec credentials take precedence; static token files and basic
+        # credentials are prepared only when no exec plugin is configured,
+        # so an unreadable tokenFile cannot break an exec-only user.
+        next if user['exec']
+
         load_token_file(user)
         setup_auth(user)
       end

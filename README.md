@@ -60,6 +60,16 @@ pp client.list_namespaced_pod('default')
 
 For backward compatibility, `require 'kubernetes'` is also supported.
 
+### Kubeconfig exec credential plugins
+
+If the selected user has an `exec` entry, loading the kubeconfig raises `Kubernetes::ConfigError` by default. Only enable execution after you trust the file and have checked the command, arguments, and environment. The command runs with your application's privileges when the configuration loads and can run again when credentials refresh.
+
+```ruby
+client = Kubernetes.new_client_from_config(path, allow_exec: true)
+```
+
+`Kubernetes.load_kube_config` and `Kubernetes::KubeConfig#configure` accept the same keyword. Permission applies to that load and its refreshes. Each subsequent load requires a new opt-in. Never derive the option from the kubeconfig itself.
+
 ## Patching
 
 Patch operations accept an explicit `content_type` option. By default, typed resource patches send a partial object as a strategic merge patch (like `kubectl patch`), custom object patches send a JSON merge patch, and RFC 6902 JSON Patch documents (arrays) are sent as `application/json-patch+json`.

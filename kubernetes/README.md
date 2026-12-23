@@ -91,6 +91,16 @@ For backward compatibility, `require 'kubernetes'` is also supported.
 
 ## Usage Guides
 
+### Kubeconfig exec credential plugins
+
+Loading a context that uses `user.exec` raises `Kubernetes::ConfigError` unless you pass `allow_exec: true` to `Kubernetes.new_client_from_config`, `Kubernetes.load_kube_config`, or `Kubernetes::KubeConfig#configure`.
+
+```ruby
+client = Kubernetes.new_client_from_config(path, allow_exec: true)
+```
+
+Use this option only with a trusted kubeconfig. The file controls the executable, arguments, and environment. The command runs with your application's privileges at load time and may run again during credential refresh. Permission applies only to that load and its refreshes.
+
 ### Common API entry points
 
 - Core resources: [CoreV1Api](docs/CoreV1Api.md), [V1Pod](docs/V1Pod.md), [V1ConfigMap](docs/V1ConfigMap.md), [V1Service](docs/V1Service.md)

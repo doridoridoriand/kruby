@@ -135,8 +135,6 @@ module Kubernetes
         reconcile_patch_content_type!(header_params, opts)
       end
 
-      update_params_for_auth! header_params, query_params, opts[:auth_names]
-
       # set ssl_verifyhosts option based on @config.verify_ssl_host (true/false)
       _verify_ssl_host = @config.verify_ssl_host ? 2 : 0
 
@@ -148,8 +146,6 @@ module Kubernetes
         :timeout => @config.timeout,
         :ssl_verifypeer => @config.verify_ssl,
         :ssl_verifyhost => _verify_ssl_host,
-        :sslcert => @config.cert_file,
-        :sslkey => @config.key_file,
         :verbose => @config.debugging
       }
 
@@ -164,10 +160,23 @@ module Kubernetes
         end
       end
 
-      request = Typhoeus::Request.new(url, req_opts)
+      request = with_request_credentials do
+        update_params_for_auth! header_params, query_params, opts[:auth_names]
+        req_opts[:sslcert] = @config.cert_file
+        req_opts[:sslkey] = @config.key_file
+        Typhoeus::Request.new(url, req_opts)
+      end
       download_file(request) if opts[:return_type] == 'File'
       request
     end
+
+    # TLS credentials apply even when no bearer auth scheme was requested.
+    def with_request_credentials(&block)
+      @config.in_cluster_credential&.refresh_credentials(@config)
+      provider = @config.exec_credential
+      provider ? provider.with_request_credentials(&block) : yield
+    end
+    private :with_request_credentials
 
     # Builds the HTTP request body
     #

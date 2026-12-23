@@ -36,15 +36,18 @@ module Kubernetes
   # @param context [String] Set the active context. If is set to nil,
   #   current_context from config file will be used.
   # @param client_configuration [Kubernetes::Configuration] The
-  #   Kubernetes::Configuration tp set configs to.
+  #   Kubernetes::Configuration to set configs to.
+  # @param allow_exec [Boolean] Allow the selected user's credential command
+  #   to run on load and refresh. Enable only for a trusted kubeconfig.
   def load_kube_config(
     config_file = ENV['KUBECONFIG'],
     context: nil,
-    client_configuration: Configuration.default
+    client_configuration: Configuration.default,
+    allow_exec: false
   )
     config_file ||= KubeConfig::KUBE_CONFIG_DEFAULT_LOCATION
     config = KubeConfig.new(config_file)
-    config.configure(client_configuration, context)
+    config.configure(client_configuration, context, allow_exec: allow_exec)
   end
 
   #
@@ -54,15 +57,19 @@ module Kubernetes
   # @param config_file [String] Path of the kube-config file.
   # @param context [String] Set the active context. If is set to nil,
   #    current_context from config file will be used.
+  # @param allow_exec [Boolean] Allow exec credential plugins for this load
+  #   and its refreshes. Enable only for a trusted kubeconfig.
   # @return [Kubernetes::ApiClient] Api client for Kubernetes cluster
   def new_client_from_config(
     config_file = ENV['KUBECONFIG'],
-    context: nil
+    context: nil,
+    allow_exec: false
   )
     config_file ||= KubeConfig::KUBE_CONFIG_DEFAULT_LOCATION
     client_configuration = Configuration.new
     load_kube_config(config_file,
                      context: context,
+                     allow_exec: allow_exec,
                      client_configuration: client_configuration)
     ApiClient.new(client_configuration)
   end
