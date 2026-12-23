@@ -81,26 +81,39 @@ module Kubernetes
     def configure(configuration, try_refresh_token: true)
       validate
       load_token
-      configuration.api_key['authorization'] = "Bearer #{token}"
+      # Detach the old provider before installing the service-account token,
+      # even when periodic refresh is disabled.
+      configuration.exec_credential = nil
+      configuration.in_cluster_credential = nil
+      apply_credentials(configuration)
       configuration.scheme = 'https'
       configuration.host = "#{host}:#{port}"
       configuration.ssl_ca_cert = ca_cert
       return unless try_refresh_token
 
-      Configuration.instance_variable_set(:@in_cluster_config, self)
-      Configuration.prepend(Module.new do
-        # rubocop:disable Metrics/LineLength
-        def api_key_with_prefix(identifier, param_alias = nil)
-          in_cluster_config = self.class.instance_variable_get(:@in_cluster_config)
-          if identifier == 'authorization' && @api_key.key?(identifier) && in_cluster_config.token_expires_at <= Time.now
-            in_cluster_config.load_token
-            @api_key[identifier] = 'Bearer ' + in_cluster_config.token
-          end
-          super identifier, param_alias
-        end
-        # rubocop:enable Metrics/LineLength
-      end)
+      # Refresh handling is scoped to this configuration instance: a
+      # kubeconfig-backed client in the same process must never pick up the
+      # service-account token. ApiClient#build_request calls
+      # #refresh_credentials before every request.
+      configuration.in_cluster_credential = self
     end
     # rubocop:enable Metrics/AbcSize
+
+    # Reloads the service-account token when the cached one expired and
+    # applies the current token to the requesting configuration. The token is
+    # applied even when it was just refreshed by another configuration
+    # sharing this provider, so every attached client carries fresh
+    # credentials.
+    def refresh_credentials(configuration)
+      load_token if token_expires_at <= Time.now
+
+      apply_credentials(configuration)
+    end
+
+    private
+
+    def apply_credentials(configuration)
+      configuration.install_bearer_header!("Bearer #{token}")
+    end
   end
 end

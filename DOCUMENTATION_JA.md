@@ -212,6 +212,16 @@ Kubernetes.load_kube_config('/path/to/kubeconfig', client_configuration: config)
 client = Kubernetes::CoreV1Api.new(Kubernetes::ApiClient.new(config))
 ```
 
+#### kubeconfigのexec認証プラグイン
+
+選択したユーザーに `exec` が設定されている場合、デフォルトではコマンドを実行せず、読み込み時に `Kubernetes::ConfigError` が発生します。信頼できるkubeconfigで、実行ファイル、引数、環境変数を確認した場合に限り、呼び出し側で明示的に許可してください。
+
+```ruby
+client = Kubernetes.new_client_from_config('/path/to/kubeconfig', allow_exec: true)
+```
+
+`Kubernetes.load_kube_config` と `Kubernetes::KubeConfig#configure` にも同じキーワード引数を指定できます。コマンドはアプリケーションの権限で実行され、認証情報の更新時にも再実行されることがあります。許可はその読み込みと認証情報の更新に限られます。次に読み込むときは改めて許可が必要です。
+
 #### クラスタ内認証（In-Cluster Config）
 
 Kubernetes Pod内からクライアントを実行する場合、サービスアカウントトークンを使用した認証が可能です：

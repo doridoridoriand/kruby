@@ -14,9 +14,12 @@
 
 require 'base64'
 require 'config/matchers'
+require 'fileutils'
 require 'fixtures/config/kube_config_hash'
 require 'helpers/file_fixtures'
 require 'spec_helper'
+require 'stringio'
+require 'tmpdir'
 
 require 'kubernetes/config/kube_config'
 require 'kubernetes/loader'
@@ -105,6 +108,7 @@ describe Kubernetes::KubeConfig do
           c.host = 'test-host:443'
           c.ssl_ca_cert = Kubernetes::Testing.file_fixture('certs/ca.crt').to_s
           c.api_key['authorization'] = "Bearer #{TEST_DATA_BASE64}"
+          c.api_key['BearerToken'] = "Bearer #{TEST_DATA_BASE64}"
         end
         actual = Kubernetes::Configuration.new
 
@@ -285,6 +289,7 @@ describe Kubernetes::KubeConfig do
               c.cert_file = File.expand_path('..', config_dir) + '/certs/client.crt'
               c.key_file = File.expand_path('..', config_dir) + '/certs/client.key'
               c.api_key[Kubernetes::KubeConfig::AUTH_KEY] = 'Bearer token1'
+              c.api_key[Kubernetes::KubeConfig::BEARER_TOKEN_KEY] = 'Bearer token1'
             end
             actual = Kubernetes::Configuration.new
             relative_kube_config.configure(actual, 'context_relative')
@@ -292,6 +297,149 @@ describe Kubernetes::KubeConfig do
           end
         end
       end
+    end
+  end
+
+  context '#configure with an exec command' do
+    it 'resolves path-bearing exec commands against the kubeconfig directory' do
+      Dir.mktmpdir('kruby-exec-rel') do |tmpdir|
+        plugin = File.join(tmpdir, 'bin', 'plugin.sh')
+        FileUtils.mkdir_p(File.dirname(plugin))
+        File.write(plugin, <<~SCRIPT)
+          #!/bin/sh
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"relative-token"}}'
+        SCRIPT
+        FileUtils.chmod(0o755, plugin)
+        config_file = File.join(tmpdir, 'kubeconfig')
+        File.write(config_file, <<~YAML)
+          apiVersion: v1
+          clusters:
+          - cluster:
+              server: https://test-host:443
+            name: cl
+          contexts:
+          - context:
+              cluster: cl
+              user: exec-user
+            name: c
+          current-context: c
+          users:
+          - name: exec-user
+            user:
+              exec:
+                apiVersion: client.authentication.k8s.io/v1
+                command: bin/plugin.sh
+        YAML
+        config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+        Kubernetes::KubeConfig.new(config_file).configure(config, 'c', allow_exec: true)
+
+        expect(config.api_key['BearerToken']).to eq('Bearer relative-token')
+        expect(config.host).to eq('test-host:443')
+      end
+    end
+
+    it 'prepares static credentials only when no exec plugin is configured' do
+      Dir.mktmpdir('kruby-exec-precedence') do |tmpdir|
+        missing_token_file = File.join(tmpdir, 'missing-token')
+        user = {
+          'exec' => {
+            'apiVersion' => 'client.authentication.k8s.io/v1',
+            'command' => '/bin/true'
+          },
+          'tokenFile' => missing_token_file
+        }
+        kube_config = Kubernetes::KubeConfig.new(nil, {
+          'clusters' => [{ 'name' => 'cl', 'cluster' => { 'server' => 'https://test-host:443' } }],
+          'users' => [{ 'name' => 'exec-user', 'user' => user }],
+          'contexts' => [{ 'name' => 'c', 'context' => { 'cluster' => 'cl', 'user' => 'exec-user' } }],
+          'current-context' => 'c'
+        })
+
+        # The unreadable tokenFile must not raise: exec takes precedence.
+        resolved_user = kube_config.find_user('exec-user')
+
+        expect(resolved_user['token']).to be_nil
+      end
+    end
+
+    it 'passes hyphenated clientauthentication cluster info when provideClusterInfo is set' do
+      Dir.mktmpdir('kruby-exec-cluster') do |tmpdir|
+        ca_file = File.join(tmpdir, 'ca.pem')
+        File.write(ca_file, "CA-PEM")
+        info_path = File.join(tmpdir, 'exec-info.json')
+        plugin = File.join(tmpdir, 'plugin.sh')
+        File.write(plugin, <<~SCRIPT)
+          #!/bin/sh
+          echo "$KUBERNETES_EXEC_INFO" > #{info_path}
+          echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"cluster-token"}}'
+        SCRIPT
+        FileUtils.chmod(0o755, plugin)
+        config_file = File.join(tmpdir, 'kubeconfig')
+        File.write(config_file, <<~YAML)
+          apiVersion: v1
+          clusters:
+          - cluster:
+              server: https://test-host:443
+              tls-server-name: k8s.example.test
+              proxy-url: http://proxy.example.test:3128
+              certificate-authority: #{ca_file}
+              extensions:
+              - name: other.example.test
+                extension: {ignored: true}
+              - name: client.authentication.k8s.io/exec
+                extension:
+                  audience: test-cluster
+                  scopes: [read, write]
+            name: cl
+          contexts:
+          - context:
+              cluster: cl
+              user: exec-user
+            name: c
+          current-context: c
+          users:
+          - name: exec-user
+            user:
+              exec:
+                apiVersion: client.authentication.k8s.io/v1
+                command: #{plugin}
+                provideClusterInfo: true
+        YAML
+        config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+        Kubernetes::KubeConfig.new(config_file).configure(config, 'c', allow_exec: true)
+
+        cluster = JSON.parse(File.read(info_path)).fetch('spec').fetch('cluster')
+        expect(cluster).to include(
+          'server' => 'https://test-host:443',
+          'insecure-skip-tls-verify' => false,
+          'tls-server-name' => 'k8s.example.test',
+          'proxy-url' => 'http://proxy.example.test:3128',
+          'certificate-authority-data' => Base64.strict_encode64("CA-PEM"),
+          'config' => { 'audience' => 'test-cluster', 'scopes' => %w[read write] }
+        )
+
+        kube_config = Kubernetes::KubeConfig.new(config_file)
+        kube_config.config['users'].first['user']['exec']['provideClusterInfo'] = false
+        kube_config.configure(config, 'c', allow_exec: true)
+        expect(JSON.parse(File.read(info_path)).fetch('spec')).not_to have_key('cluster')
+      end
+    end
+  end
+
+  context '#configure when reusing a configuration' do
+    it 'clears the previous context credentials' do
+      config = Kubernetes::Configuration.new { |c| c.logger = Logger.new(StringIO.new) }
+
+      kube_config.configure(config, 'context_token')
+      expect(config.api_key['BearerToken']).to be_a(String)
+
+      kube_config.configure(config, 'context_ssl')
+
+      expect(config.api_key).not_to include('BearerToken')
+      expect(config.api_key).not_to include('authorization')
+      expect(config.api_key).not_to include(Kubernetes::KubeConfig::AUTH_KEY)
     end
   end
 
@@ -326,21 +474,18 @@ describe Kubernetes::KubeConfig do
   end
 
   context 'load from defaults' do
-    before(:each) do
-      # Clear out everything before each run.
-      ENV['HOME'] = nil
-      ENV['KUBECONFIG'] = nil
-      ENV['KUBERNETES_SERVICE_HOST'] = nil
-      ENV['KUBERNETES_SERVICE_PORT'] = nil
+    around do |example|
+      keys = %w[HOME KUBECONFIG KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT]
+      saved = ENV.slice(*keys)
+      keys.each { |key| ENV.delete(key) }
+      example.run
+    ensure
+      keys.each { |key| ENV[key] = saved[key] }
+    end
 
-      # Suppress warnings
-      warn_level = $VERBOSE
-      $VERBOSE = nil
-      Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME =
-        '/non/existent/file/token'.freeze
-      Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME =
-        '/non/existent/file/ca.crt'.freeze
-      $VERBOSE = warn_level
+    before do
+      stub_const('Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME', '/non/existent/file/token')
+      stub_const('Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME', '/non/existent/file/ca.crt')
     end
 
     it 'should load from KUBECONFIG' do
@@ -363,16 +508,8 @@ describe Kubernetes::KubeConfig do
       ENV['KUBERNETES_SERVICE_HOST'] = 'kubernetes'
       ENV['KUBERNETES_SERVICE_PORT'] = '8888'
 
-      # Suppress warnings
-      warn_level = $VERBOSE
-      $VERBOSE = nil
-
-      # Override constants for token and cert locations
-      Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME =
-        Kubernetes::Testing.file_fixture('config/config').to_s
-      Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME =
-        Kubernetes::Testing.file_fixture('certs/ca.crt').to_s
-      $VERBOSE = warn_level
+      stub_const('Kubernetes::InClusterConfig::SERVICE_TOKEN_FILENAME', Kubernetes::Testing.file_fixture('config/config').to_s)
+      stub_const('Kubernetes::InClusterConfig::SERVICE_CA_CERT_FILENAME', Kubernetes::Testing.file_fixture('certs/ca.crt').to_s)
 
       config = Kubernetes::Configuration.default_config
 

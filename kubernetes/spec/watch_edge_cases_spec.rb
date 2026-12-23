@@ -193,7 +193,84 @@ RSpec.describe Kubernetes::Watch do
       "{\"type\":\"#{type}\",\"object\":{\"kind\":\"Pod\",\"metadata\":{\"name\":\"#{name}\",\"resourceVersion\":\"#{resource_version}\"}}}\n"
     end
 
-    it "resumes from the last resourceVersion after a clean stream end" do
+    def watch_request(*chunks, code: 200, headers: {}, timeout: false)
+      FakeWatchRequest.new(
+        chunks: chunks,
+        response: FakeResponse.new(code: code, success_value: code == 200 && !timeout,
+                                   timed_out_value: timeout, headers: headers)
+      )
+    end
+
+    # End a sequence of reconnects with a terminal HTTP status.
+    def reconnect_queries(*requests, path: "/api/v1/pods", version: nil, &block)
+      queries = []
+      requests << watch_request(code: 403)
+      allow(client).to receive(:build_request) do |_method, url, _opts|
+        queries << URI.decode_www_form(URI.parse(url).query).to_h
+        requests.shift
+      end
+      allow(watch).to receive(:sleep)
+      watch.connect(path, version, resume: true) { |event| block&.call(event) }
+      queries
+    end
+
+    it "restarts an interrupted snapshot until a bookmark establishes a checkpoint" do
+      seen = []
+      queries = reconnect_queries(
+        watch_request(event_chunk("ADDED", "90", "pod-a")),
+        watch_request(event_chunk("ADDED", "90", "pod-a"), event_chunk("ADDED", "12", "pod-b"),
+                      event_chunk("BOOKMARK", "100", "")),
+        watch_request(event_chunk("ADDED", "101", "pod-c"))
+      ) { |event| seen << event.dig("object", "metadata", "name") if event["type"] == "ADDED" }
+
+      expect(queries.map { |query| query["resourceVersion"] }).to eq([nil, nil, "100", "101"])
+      expect(seen).to eq(%w[pod-a pod-a pod-b pod-c])
+    end
+
+    it "keeps a zero starting version when a snapshot is interrupted by a timeout" do
+      queries = reconnect_queries(
+        watch_request(event_chunk("ADDED", "38", "pod-a"), timeout: true),
+        watch_request(event_chunk("MODIFIED", "39", "pod-a")), version: "0"
+      )
+      expect(queries.map { |query| query["resourceVersion"] }).to eq(%w[0 0 39])
+    end
+
+    it "starts a fresh snapshot after a 410 and never reuses an expired URL version" do
+      queries = reconnect_queries(
+        watch_request(JSON.generate(type: "ERROR", object: { code: 410 })),
+        watch_request(event_chunk("ADDED", "20", "pod-a")),
+        watch_request(event_chunk("BOOKMARK", "65", "")),
+        path: "/api/v1/pods?resourceVersion=42&labelSelector=app%3Dweb"
+      )
+      expect(queries.map { |query| query["resourceVersion"] }).to eq(["42", nil, nil, "65"])
+      expect(queries.map { |query| query["labelSelector"] }.uniq).to eq(["app=web"])
+    end
+
+    it "discards the checkpoint on HTTP 410 and restarts an interrupted replacement snapshot" do
+      queries = reconnect_queries(
+        watch_request(event_chunk("BOOKMARK", "42", "")),
+        watch_request(JSON.generate(kind: "Status", code: 410), code: 410),
+        watch_request(event_chunk("ADDED", "19", "pod-a"))
+      )
+      expect(queries.map { |query| query["resourceVersion"] }).to eq([nil, "42", nil, nil])
+    end
+
+    it "restarts an explicit initial watch and switches to an exact watch after the sync bookmark" do
+      bookmark = JSON.generate(type: "BOOKMARK", object: { metadata: {
+        resourceVersion: "50", annotations: { "k8s.io/initial-events-end" => "true" }
+      } })
+      queries = reconnect_queries(
+        watch_request(event_chunk("ADDED", "11", "pod-a"), event_chunk("BOOKMARK", "15", "")),
+        watch_request(bookmark),
+        path: "/api/v1/pods?sendInitialEvents=true&resourceVersionMatch=NotOlderThan", version: "40"
+      )
+      expect(queries.map { |query| query["resourceVersion"] }).to eq(%w[40 40 50])
+      expect(queries[1]).to include("sendInitialEvents" => "true", "resourceVersionMatch" => "NotOlderThan")
+      expect(queries.last).not_to have_key("sendInitialEvents")
+      expect(queries.last).not_to have_key("resourceVersionMatch")
+    end
+
+    it "resumes from the last resourceVersion after a clean stream end with an initial checkpoint" do
       request_one = FakeWatchRequest.new(
         chunks: [event_chunk("ADDED", "10", "pod-1")],
         response: FakeResponse.new(success_value: true, timed_out_value: false, code: 200, return_message: nil)
@@ -204,7 +281,7 @@ RSpec.describe Kubernetes::Watch do
       )
 
       expect(client).to receive(:build_request)
-        .with("GET", "/api/v1/pods?watch=true", hash_including(auth_names: ["BearerToken"]))
+        .with("GET", "/api/v1/pods?watch=true&resourceVersion=9", hash_including(auth_names: ["BearerToken"]))
         .ordered
         .and_return(request_one)
       expect(watch).to receive(:sleep).with(1.0).ordered
@@ -215,7 +292,7 @@ RSpec.describe Kubernetes::Watch do
 
       seen_versions = []
       expect do
-        watch.connect("/api/v1/pods", nil, resume: true) do |event|
+        watch.connect("/api/v1/pods", "9", resume: true) do |event|
           seen_versions << event.dig("object", "metadata", "resourceVersion")
           raise "stop-watch" if seen_versions.length >= 2
         end
@@ -275,6 +352,21 @@ RSpec.describe Kubernetes::Watch do
       end.to raise_error("stop-watch")
 
       expect(seen_names).to eq(%w[pod-1 pod-2 pod-3 pod-4])
+    end
+
+    it "resets the failure budget on clean empty streams and productive transport failures" do
+      failures = Array.new(3) { watch_request(code: 503) }
+      delays = []
+      requests = [
+        *failures, watch_request, *failures,
+        watch_request(event_chunk("MODIFIED", "41", "pod-a"), code: 0, timeout: true),
+        watch_request(code: 503), watch_request(code: 403)
+      ]
+      allow(client).to receive(:build_request).and_return(*requests)
+      allow(watch).to receive(:sleep) { |seconds| delays << seconds }
+
+      expect(watch.connect("/api/v1/pods", "40", resume: true) { |_event| }).to have_attributes(code: 403)
+      expect(delays).to eq([1, 2, 4, 1, 1, 2, 4, 1, 2])
     end
 
     it "raises ApiError after MAX_RECONNECT_ATTEMPTS consecutive server errors" do
@@ -365,6 +457,27 @@ RSpec.describe Kubernetes::Watch do
       expect do
         watch.connect("/api/v1/pods", "40", resume: true) { |_event| raise "stop-watch" }
       end.to raise_error("stop-watch")
+    end
+
+    it "honors the longest retry hint in streamed ERROR statuses over HTTP 200" do
+      errors = [17, 5].map do |seconds|
+        JSON.generate(type: "ERROR", object: { code: 429, details: { retryAfterSeconds: seconds } }) + "\n"
+      end
+      reconnect_queries(watch_request(*errors, headers: { "Retry-After" => "3" }))
+      expect(watch).to have_received(:sleep).with(17).once
+    end
+
+    it "honors HTTP-date Retry-After values and keeps backoff for past or invalid dates" do
+      now = Time.utc(2026, 12, 23)
+      allow(Time).to receive(:now).and_return(now)
+      reconnect_queries(
+        watch_request(code: 503, headers: { "retry-after" => (now + 30).httpdate }),
+        watch_request(code: 429, headers: { "Retry-After" => (now - 1).httpdate }),
+        watch_request(code: 503, headers: { "Retry-After" => "invalid" })
+      )
+      expect(watch).to have_received(:sleep).with(30).ordered
+      expect(watch).to have_received(:sleep).with(2).ordered
+      expect(watch).to have_received(:sleep).with(4).ordered
     end
 
     it "honors Retry-After seconds from the Status body" do

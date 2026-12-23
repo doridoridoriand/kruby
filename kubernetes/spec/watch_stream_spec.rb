@@ -239,14 +239,14 @@ RSpec.describe Kubernetes::Watch, "#stream" do
     end.to raise_error(ArgumentError, /requires a generated API instance or class/)
   end
 
-  it "resumes from the last event resourceVersion after a clean stream end" do
+  it "resumes from the last event resourceVersion when starting from a list checkpoint" do
     first = Fakes::FakeWatchRequest.new(chunks: [pod_event("ADDED", "nginx", "10")], response: Fakes::FakeResponse.new(code: 200))
     second = Fakes::FakeWatchRequest.new(chunks: [pod_event("MODIFIED", "nginx", "11")], response: Fakes::FakeResponse.new(code: 200))
     captured = stub_watch_requests(first, second)
 
     events = []
     expect do
-      watch.stream(core_api, :list_namespaced_pod, "default") do |event|
+      watch.stream(core_api, :list_namespaced_pod, "default", resource_version: "9") do |event|
         events << event.dig("object", "metadata", "resourceVersion")
         raise "stop-stream" if events.length >= 2
       end
