@@ -2,37 +2,37 @@
 
 このレポートは、別セッションへ作業を引き継ぐための自動生成スナップショットです。
 テンプレート元: https://gist.githubusercontent.com/doridoridoriand/68dc9b4145dd905155a48ffbfdc29c4f/raw/d2b9e7a073f4cf5fa6b60e860341cf8693c39aaa/handoff.md
-生成時刻: 2026-12-23 08:12:00 UTC
+生成時刻: 2026-12-23 08:13:20 UTC
 生成フック: `.githooks/pre-commit`
 
 ## 1. Goal
 
-- `fix/173-watch-resume-review` 上の staged changes を引き継ぐための handoff スナップショットです。
+- `fix/174-watch-stream-review` 上の staged changes を引き継ぐための handoff スナップショットです。
 - issue / ticket / spec などの意図は自動取得できないため、必要ならこのファイルに追記してください。
 
 ## 2. Current Status
 
 - `docs/handoff.md` は commit 前に生成され、同じ commit に含める前提です。
-- 基点の `HEAD`: `8316fd7389fd8ed1984c969cd5c71707f1e9aeca` (`Merge origin/master after exec credential support (#172)`)
+- 基点の `HEAD`: `7c0cf40e8349e83c7fa827a6799fcf54dd3a4145` (`Merge watch resume fixes into the typed watch API (#162)`)
 - このスナップショットは `docs/handoff.md` 自身を差分集計から除外しているため、handoff 更新の自己参照を避けています。
 
 ## 3. Files Changed
 
 - `kubernetes/lib/kubernetes/watch.rb`: staged modification.
-- `kubernetes/spec/watch_edge_cases_spec.rb`: staged modification.
+- `kubernetes/spec/watch_stream_spec.rb`: staged modification.
 
 ## 4. Branch / Commit
 
-- Branch: `fix/173-watch-resume-review`
-- Base HEAD: `8316fd7389fd8ed1984c969cd5c71707f1e9aeca`
+- Branch: `fix/174-watch-stream-review`
+- Base HEAD: `7c0cf40e8349e83c7fa827a6799fcf54dd3a4145`
 - Recent commits:
 
 ```text
+7c0cf40 Merge watch resume fixes into the typed watch API (#162)
+cfc6044 fix: restart incomplete watch snapshots and honor retry hints (#161)
 8316fd7 Merge origin/master after exec credential support (#172)
 b62cf81 feat: support kubeconfig exec credential plugins (#160) (#172)
-d0c9b3e Revert "fix: invalidate cached exec credentials after 401 on the watch path (#161)"
-e925884 fix: invalidate cached exec credentials after 401 on the watch path (#161)
-7f72ece Merge remote-tracking branch 'origin/master' into feature/watch-auto-resume
+56195c4 fix: delete the list resource_version before the watch override (#162)
 ```
 
 ## 5. Commands Run
@@ -41,9 +41,9 @@ e925884 fix: invalidate cached exec credentials after 401 on the watch path (#16
 - `git diff --cached --stat --no-renames -- . ':(exclude)docs/handoff.md'`: staged diff size summary.
 
 ```text
- kubernetes/lib/kubernetes/watch.rb       | 151 ++++++++++++++++++++-----------
- kubernetes/spec/watch_edge_cases_spec.rb | 119 +++++++++++++++++++++++-
- 2 files changed, 216 insertions(+), 54 deletions(-)
+ kubernetes/lib/kubernetes/watch.rb   | 34 ++++++++++++++++------------
+ kubernetes/spec/watch_stream_spec.rb | 43 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 63 insertions(+), 14 deletions(-)
 ```
 
 ## 6. Verification

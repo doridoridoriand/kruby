@@ -86,6 +86,7 @@ integration_specs = %w[
   spec/release/publish_script_spec.rb
   spec/version_api_spec.rb
   spec/watch_spec.rb
+  spec/watch_stream_spec.rb
   spec/well_known_api_spec.rb
 ].freeze
 
